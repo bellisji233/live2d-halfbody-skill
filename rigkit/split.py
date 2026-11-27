@@ -37,7 +37,7 @@ LABEL_ORDER = ['hat', 'bang', 'side', 'face', 'body', 'neck', 'tail', 'hair']
 BASES = {'V2-side-off': 'V1-hat-off', 'V3-bangs-off': 'V2-side-off', 'V4-skin-mask': 'V3-bangs-off',
          'V5-blank-face': 'V3-bangs-off', 'D7-brows-angry': 'V3-bangs-off', 'D8-brows-troubled': 'V3-bangs-off',
          'V8-head-off': 'V3-bangs-off',
-         'F1-blush': 'R0-rest', 'P1-wave': 'R0-rest', 'P2-explain': 'R0-rest', 'P3-point': 'R0-rest'}
+         'F1-blush': 'R0-rest', 'P1-wave': 'R0-rest-key', 'P2-explain': 'R0-rest-key', 'P3-point': 'R0-rest-key'}
 # steps a character without a hat, side locks or bangs leaves out; the variants
 # that would edit one edit the step before it (no bangs: V4 edits V2)
 SKIPPABLE = ('V1-hat-off', 'V2-side-off', 'V3-bangs-off')

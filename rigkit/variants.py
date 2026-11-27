@@ -37,6 +37,27 @@ BASE = 'A0-base'
 REFERENCE = '参考'
 
 
+# the coloured page of R0-rest-key, named in the gesture prompts ({background})
+BACKGROUNDS = {(0, 255, 0): ('green', '#00FF00'), (0, 0, 255): ('blue', '#0000FF'), (255, 0, 255): ('magenta', '#FF00FF')}
+
+
+def background(image: Path):
+    """The page colour of an image, as the gesture prompts name it, or None."""
+    rgb = np.asarray(Image.open(image).convert('RGB')).astype(int)
+    k = np.median(np.concatenate([rgb[0], rgb[-1], rgb[:, 0], rgb[:, -1]]), 0)
+    near = min(BACKGROUNDS, key=lambda c: np.abs(k-c).max())
+    return BACKGROUNDS[near] if np.abs(k-near).max() < 40 else None
+
+
+def prompt_for(art: Path, name: str, base: str | None):
+    prompt = (art/'prompts'/f'{name}.txt').read_text()
+    if '{background}' in prompt and base and (art/f'{base}.png').exists():
+        bg = background(art/f'{base}.png')
+        if bg:
+            prompt = prompt.replace('{background_hex}', bg[1]).replace('{background}', bg[0])
+    return prompt
+
+
 def reference(art: Path):
     return next(iter(sorted(art.glob(f'{REFERENCE}.*'))), None)
 
@@ -45,7 +66,7 @@ def generate(art: Path, name: str, base: str):
     if not (os.path.isfile(CODEX) and os.access(CODEX, os.X_OK)):
         raise RuntimeError('找不到 Codex 命令行。用其他图像工具时，按 --list 逐张出图存好，再跑一次只做检查')
     out = art/f'{name}.png'
-    prompt = (art/'prompts'/f'{name}.txt').read_text()
+    prompt = prompt_for(art, name, base)
     if name == BASE:
         ref = reference(art)
         task = '任务：用图像生成工具生成一张新图，附带的图片只作参考。' if ref else '任务：用图像生成工具生成一张新图。'
@@ -116,7 +137,9 @@ def show(art: Path, names):
             state = '提示词里还有待填的 [[…]]'
         else:
             state = '缺'
-        print(f'{name}.png  {src}  提示词 prompts/{name}.txt  {state}')
+        bg = background(art/f'{base}.png') if name != BASE and (art/f'{base}.png').exists() else None
+        fill = f'（{{background}} 填 {bg[0]}，{{background_hex}} 填 {bg[1]}）' if bg and '{background}' in (art/'prompts'/f'{name}.txt').read_text() else ''
+        print(f'{name}.png  {src}  提示词 prompts/{name}.txt{fill}  {state}')
 
 
 def main():

@@ -4,7 +4,11 @@
 
 LAYERS is the finished split (rigkit.seethrough split, or rigkit.split alone).
 The first run writes ART_FOLDER/R0-rest.png: the layers at rest, on the art's
-canvas. rigkit.variants then makes the edits of it (EDITS below). Each run
+canvas, and R0-rest-key.png, the same on a flat coloured page (green, or
+blue or magenta when the figure has green in it). rigkit.variants then makes
+the edits (EDITS below): the blush of R0-rest, the gestures of R0-rest-key, so
+the page of a gesture is known by its colour, not guessed from its white (a
+white sleeve moved off, or an image model that tints the page). Each run
 after that turns the edits present into layers and adds them to
 LAYERS/layout.json, hidden:
 
@@ -28,9 +32,12 @@ import numpy as np
 import cv2
 from PIL import Image, ImageDraw, ImageFont
 
-from .split import WHITE, load, align, match_colours, figure_alpha, dilate, erode, disk, keep_large, fill_holes, nearest_fill, components
+from .split import WHITE, load, align, match_colours, colour_fit, apply_colour_fit, figure_alpha, dilate, erode, disk, keep_large, fill_holes, nearest_fill, components
 
 REST = 'R0-rest'
+KEY_REST = 'R0-rest-key'       # the same on a coloured page: the gestures are drawn on it
+KEYS = {'green': (0., 255., 0.), 'blue': (0., 0., 255.), 'magenta': (255., 0., 255.)}   # tried in this order
+KEY_NAMES = {'green': '绿', 'blue': '蓝', 'magenta': '品红'}
 POSES = {'P1-wave': 'Pose_Wave', 'P2-explain': 'Pose_Explain', 'P3-point': 'Pose_Point'}
 BLUSH = 'F1-blush'
 EDITS = [BLUSH, *POSES]
@@ -72,21 +79,98 @@ def flat(names, L):
     return P/np.maximum(A, 1e-4)[..., None], A
 
 
+def key_excess(rgb, k):
+    """How far each pixel leans toward the key colour k: the lowest of its key
+    channels minus the highest of the others (green: g - max(r, b))."""
+    on = np.asarray(k) > 127
+    return rgb[..., on].min(-1)-rgb[..., ~on].max(-1)
+
+
+def pick_key(rest, figure):
+    """The first key colour the figure itself does not come near (green hair
+    or clothes: blue)."""
+    body = rest[figure > .5]
+    share = {n: float((key_excess(body, k) > 40).mean()) for n, k in KEYS.items()}
+    name = next((n for n in KEYS if share[n] < .001), min(share, key=share.get))
+    return name, np.float32(KEYS[name])
+
+
+def write_key_rest(path, rest, figure, pad_top):
+    name, k = pick_key(rest, figure)
+    keyed = rest+(1-figure)[..., None]*(k-WHITE)
+    Image.fromarray(np.clip(keyed[pad_top:], 0, 255).round().astype(np.uint8)).save(path)
+    return name
+
+
+def key_page(rgb, solid=8.):
+    """An edit drawn on the coloured page of R0-rest-key, keyed: (the figure on
+    white, its alpha), or None when the page is white. The page is known by its
+    colour, so a white sleeve or a pale page is never taken for the other.
+    The figure's own key channels are taken as the mean of its other channels
+    (green: g = (r+b)/2), which the page channels then follow linearly; a thin
+    brown outline keeps its colour instead of keying out its blue. The page's
+    share of an edge is replaced by white and what is left of it removed."""
+    k = np.median(np.concatenate([rgb[0], rgb[-1], rgb[:, 0], rgb[:, -1]]), 0)
+    on = k > 127
+    if on.all() or not on.any():
+        return None                                     # a white (or black) page
+    lean = lambda x: x[..., on].mean(-1)-x[..., ~on].mean(-1)
+    full = float(lean(k))
+    if full < 150:
+        return None
+    L = lean(rgb)
+    a = np.clip(1-(L-solid)/(full-solid), 0, 1).astype(np.float32)
+    # an edge pixel leans like the solid colour beside it (skin and its brown
+    # outline both lean a little away from green), not like a fixed guess
+    inside, edge = a >= .98, (a > 0) & (a < .98)
+    if inside.any() and edge.any():
+        _, lab = cv2.distanceTransformWithLabels((~inside).astype(np.uint8), cv2.DIST_L2, 5,
+                                                 labelType=cv2.DIST_LABEL_PIXEL)
+        ys, xs = np.nonzero(inside)
+        own = np.minimum(L[ys[lab-1], xs[lab-1]], solid)
+        a = np.where(edge, np.clip(1-(L-own)/(full-own), 0, 1), a).astype(np.float32)
+    F = (rgb-(1-a)[..., None]*k)/np.maximum(a, .05)[..., None]
+    spill = np.maximum(key_excess(F, k), 0)*dilate(a < .98, 2)
+    F[..., on] -= spill[..., None]
+    F = np.clip(F, 0, 255)
+    return (a[..., None]*F+(1-a)[..., None]*WHITE).astype(np.float32), a
+
+
 def edit(path, rest, pad_top):
-    """An edit of R0-rest on the layers' canvas, shifted and colour-matched onto it."""
-    v = load(path, pad_top, (rest.shape[1], rest.shape[0]-pad_top))
+    """An edit of R0-rest on the layers' canvas, shifted and colour-matched onto
+    it, and its own alpha when it was drawn on the coloured page (else None)."""
+    size = (rest.shape[1], rest.shape[0]-pad_top)
+    keyed = key_page(load(path, 0, size))
+    if keyed is None:
+        v = load(path, pad_top, size)
+        v, shift, _ = align(v, rest)
+        v, _ = match_colours(v, rest)
+        return v, float(np.hypot(*shift)), None
+    v, a = keyed
+    v = np.concatenate([np.full((pad_top,)+v.shape[1:], WHITE, np.float32), v], 0)
+    a = np.concatenate([np.zeros((pad_top, a.shape[1]), np.float32), a], 0)
     v, shift, _ = align(v, rest)
-    v, _ = match_colours(v, rest)
-    return v, float(np.hypot(*shift))
+    M = np.float32([[1, 0, -shift[0]], [0, 1, -shift[1]]])
+    a = cv2.warpAffine(a, M, a.shape[::-1], flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_CONSTANT, borderValue=0)
+    fit = colour_fit(v, rest)
+    v, _ = apply_colour_fit(v, fit)
+    if fit is not None:
+        # the fit is made on the figure and moves white too: the page, and the
+        # page's share of an edge, go back to white
+        w = np.float32([WHITE*g+b for g, b in fit])
+        v = np.clip(v+(1-a)[..., None]*(WHITE-w), 0, 255)
+    return v, float(np.hypot(*shift)), a
 
 
-def pose_layer(v, rest, figure, body, allowed, reach=None, hair_holes=None, hair=None, now=None):
+def pose_layer(v, rest, figure, body, allowed, reach=None, hair_holes=None, hair=None, now=None, keyed=None):
     """The body where the edit did not change it, the edit where it did: a
     colour change, or the figure moving over the page (a pale palm is close
     to the page's white). reach: where else the arm may go (over long hair
     behind the body); a change there counts only where it carries on from
     the change inside allowed. now: the layers as they are, where they
-    changed since the edit was made from rest."""
+    changed since the edit was made from rest. keyed: the edit's own alpha, when
+    it was drawn on the coloured page; the page is then known, not found by its
+    white (where a white sleeve moved off, the page is as white as it was)."""
     d = cv2.GaussianBlur(np.abs(v-rest).max(2), (0, 0), 3)        # line jitter averages out, a redrawn arm does not
     if now is not None:
         # an edit made from an older rest either keeps the old drawing there or
@@ -123,11 +207,14 @@ def pose_layer(v, rest, figure, body, allowed, reach=None, hair_holes=None, hair
     # fixed: a pale garment is not page; part: nor is white the figure had
     # there at rest (a white shirt closed in by its outlines, not an arm moved off)
     part = (figure > .5) & (rest.min(2) > 240)
-    fa = figure_alpha(v, fixed=True, page=page, part=part)
-    # white the figure had at rest and the edit kept as it was is still there:
-    # the page runs into a white shirt through a line the edit dropped (the end
-    # of a collar), and the matte calls it page
-    fa = np.where(part & (d < 25), np.maximum(fa, figure), fa)
+    if keyed is not None:
+        fa = keyed
+    else:
+        fa = figure_alpha(v, fixed=True, page=page, part=part)
+        # white the figure had at rest and the edit kept as it was is still there:
+        # the page runs into a white shirt through a line the edit dropped (the end
+        # of a collar), and the matte calls it page
+        fa = np.where(part & (d < 25), np.maximum(fa, figure), fa)
     # specks closed in by the figure (the brightest pixels of a white sleeve
     # next to its outline, matted as half page) are solid
     fa = np.where(fill_holes(fa > .9, 60), np.maximum(fa, 1.), fa)
@@ -225,13 +312,21 @@ def run(art, folder, log=print):
     pad_top = H-Image.open(art/'A0-base.png').size[1]
     base = [n for n in visible(doc) if not n.startswith(('Pose_', 'Cheek_Flush_'))]
     rest, figure = over(base, L)
-    rest_png = art/f'{REST}.png'
+    rest_png, key_png = art/f'{REST}.png', art/f'{KEY_REST}.png'
     if not rest_png.exists():
         Image.fromarray(np.clip(rest[pad_top:], 0, 255).round().astype(np.uint8)).save(rest_png)
-        log(f'已写出 {rest_png.name}（图层静止合成）。下一步：python -m rigkit.variants {art} {" ".join(EDITS)}')
+        colour = write_key_rest(key_png, rest, figure, pad_top)
+        log(f'已写出 {rest_png.name} 和 {key_png.name}（图层静止合成；手势在{KEY_NAMES[colour]}底上画）。'
+            f'下一步：python -m rigkit.variants {art} {" ".join(EDITS)}')
         return
     old = load(rest_png, pad_top)
     off = np.abs(old-rest).max(2)[pad_top:] > 8
+    if not key_png.exists() and not any((art/f'{e}.png').exists() for e in POSES):
+        if off.sum() > 500:
+            log(f'  图层和 {REST}.png 不同，没有写 {key_png.name}：删掉 {REST}.png 重跑一次，两张一起写')
+        else:
+            colour = write_key_rest(key_png, rest, figure, pad_top)
+            log(f'  已写出 {key_png.name}（手势在{KEY_NAMES[colour]}底上画）')
     # the layers changed since the edits were made (the clothes reordered): what
     # an edit changed is measured against R0-rest, which it was made from; the
     # rest of the pose is the body as it is now. Against the new rest, the
@@ -269,7 +364,7 @@ def run(art, folder, log=print):
     for edit_name, layer in POSES.items():
         if not (art/f'{edit_name}.png').exists():
             continue
-        v, drift = edit(art/f'{edit_name}.png', rest, pad_top)
+        v, drift, keyed = edit(art/f'{edit_name}.png', rest, pad_top)
         now = None
         if changed_since is not None:
             # a gap the layers had when R0-rest was made, page white there and so
@@ -280,7 +375,7 @@ def run(art, folder, log=print):
             filled = changed_since & (old.min(2) > 240) & (np.ptp(old, 2) < 8) & (figure > .5)
             v = np.where((filled & (np.abs(v-old).max(2) < 25))[..., None], rest, v)
             now = (rest, dilate(filled, 8))
-        rgb, a, changed = pose_layer(v, ref, figure, body_flat, allowed, reach, hair_holes, hair, now)
+        rgb, a, changed = pose_layer(v, ref, figure, body_flat, allowed, reach, hair_holes, hair, now, keyed)
         save(folder, doc, layer, 'pose', rgb, a, after=body+[p for p in POSES.values()])
         L[layer] = (rgb, a)
         model, _ = over(base[:first]+[layer]+base[last+1:], L)
@@ -288,7 +383,7 @@ def run(art, folder, log=print):
         made.append(layer)
         log(f'  {layer}：对位 {drift:.1f} px，重画 {changed.mean()*100:.1f}% 画面')
     if (art/f'{BLUSH}.png').exists() and 'Face_Skin' in L:
-        v, drift = edit(art/f'{BLUSH}.png', rest, pad_top)
+        v, drift, _ = edit(art/f'{BLUSH}.png', rest, pad_top)
         i = base.index('Face_Skin')
         _, on_face = over(base[i+1:], L)
         face_shows = erode((L['Face_Skin'][1] > .5) & (on_face < .02), 2)

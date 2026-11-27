@@ -42,7 +42,8 @@ description: 从一张立绘或一段角色描述，做出能在 VTube Studio �
   seethrough/                拆成每层一张 PNG
   layers/                    自拆的图层：只作 See-through 合成的底，不单独交付
   layers-st/                 最终图层（See-through 合成，含手势和脸红）
-  R0-rest.png                最终图层的静止合成，手势和脸红变体的底图
+  R0-rest.png                最终图层的静止合成，脸红变体的底图
+  R0-rest-key.png            同一张合成放在纯色底上，手势变体的底图
 角色/角色名/
   character.json             位置、幅度、图层对照
   标注.png                    character.json 里的位置画在立绘上
@@ -134,7 +135,7 @@ python -m rigkit.seethrough fetch 素材/角色名/D6-eyes-smile.png 素材/角�
 然后做手势和脸红：
 
 ```
-python -m rigkit.extras 素材/角色名 素材/角色名/layers-st        # 写出 R0-rest.png
+python -m rigkit.extras 素材/角色名 素材/角色名/layers-st        # 写出 R0-rest.png 和 R0-rest-key.png
 python -m rigkit.variants 素材/角色名 F1-blush P1-wave P2-explain P3-point
 python -m rigkit.extras 素材/角色名 素材/角色名/layers-st        # 加进图层
 ```
