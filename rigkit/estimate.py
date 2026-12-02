@@ -78,6 +78,20 @@ def _face_sides(fa, box):
     return out
 
 
+def _face_body(fa):
+    """The face skin without the small pieces lying apart from it. See-through
+    can put strips of scalp beside the parting into the face layer (a long-
+    haired character with cat ears: two strips at the ear roots, 3% and 7% of
+    the face, half again as wide as the face). Pieces under a tenth of the
+    largest are left out; ears drawn on the face are part of it."""
+    n, lab, st, _ = cv2.connectedComponentsWithStats(fa.astype(np.uint8), connectivity=8)
+    if n <= 2:
+        return fa
+    area = st[1:, cv2.CC_STAT_AREA]
+    keep = np.concatenate([[False], area >= .1*area.max()])
+    return keep[lab]
+
+
 def _centre(b):
     return [round(float((b[0]+b[2])/2)), round(float((b[1]+b[3])/2))]
 
@@ -94,7 +108,9 @@ def estimate(art: Path, name: str):
     if missing:
         raise SystemExit('缺少图层：'+'、'.join(missing))
     face = B('Face_Skin', 128)
-    face[0], face[2] = _face_sides(A('Face_Skin') > 128, face)
+    body = _face_body(A('Face_Skin') > 128)
+    xs = np.nonzero(body.any(0))[0]
+    face[0], face[2] = _face_sides(body, [xs.min(), face[1], xs.max(), face[3]])
     eye_l, eye_r = _centre(B('Eye_White_L', 128)), _centre(B('Eye_White_R', 128))
     cy = (eye_l[1]+eye_r[1])/2
     cx = (face[0]+face[2])/2
