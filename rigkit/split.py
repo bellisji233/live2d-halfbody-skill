@@ -383,6 +383,35 @@ def tidy(a, reach=.6, min_area=12, hair=None):
 
 
 # ------------------------------------------------------------------ layers
+SOFT_SIGMA = .5    # px: the outward feather soften_edge gives a layer we cut ourselves
+
+
+def soften_edge(rgba, sigma=SOFT_SIGMA):
+    """A layer we cut ourselves (a threshold on the variant's difference)
+    has a hard edge: opaque next to clear. Its colour runs on to the pixels
+    just past the edge (the nearest inside pixel) and its alpha gains a
+    feather outward, max(a, blur(a)); inside it stays as it was. Wider than
+    .5 px a thin line (a frown, a line mouth) visibly thickens."""
+    a = rgba[..., 3].astype(np.float32)/255
+    inside = (a > .5).astype(np.uint8)
+    if not inside.any():
+        return rgba
+    _, lab = cv2.distanceTransformWithLabels(1-inside, cv2.DIST_L2, 5, labelType=cv2.DIST_LABEL_PIXEL)
+    ys, xs = np.nonzero(inside)
+    idx = np.zeros(lab.max()+1, np.int64)
+    zl = lab[inside.astype(bool)]
+    idx[zl] = np.arange(len(zl))
+    near = idx[lab]
+    rgb = rgba[..., :3].copy()
+    out_px = ~inside.astype(bool)
+    rgb[out_px] = rgba[ys[near[out_px]], xs[near[out_px]], :3]
+    keep = a > .02                                  # its own colour where it already shows
+    rgb[keep & out_px] = rgba[..., :3][keep & out_px]
+    na = np.maximum(a, cv2.GaussianBlur(a, (0, 0), sigma))
+    na[na < .02] = 0
+    return np.dstack([rgb, np.round(na*255).astype(np.uint8)])
+
+
 class Stack:
     """Layers listed top to bottom. Visible pixels come from the base."""
 
@@ -391,6 +420,7 @@ class Stack:
         self.layers = []           # (name, group, rgb, alpha, visible), top first
         self.keep = {}             # name -> pixels whose own colour is kept even where seen
         self.given = set()         # names kept exactly as given (not fitted to the base)
+        self.soft = set()          # names whose edge is softened when saved (soften_edge)
 
     def add(self, name, group, rgb, alpha, visible=True, keep=None):
         self.layers.append((name, group, rgb.astype(np.float32), np.clip(alpha, 0, 1).astype(np.float32), visible))
@@ -436,12 +466,17 @@ class Stack:
             if old.stem not in {l[0] for l in layers}:
                 old.unlink()
         doc = dict(width=self.base.shape[1], height=self.base.shape[0], layers=[])
+        saved = []
         for name, group, rgb, a, vis in reversed(layers):              # layout is bottom to top
             rgba = np.dstack([np.clip(rgb, 0, 255), a*255]).round().astype(np.uint8)
+            if name in self.soft:
+                rgba = soften_edge(rgba)
+                rgb, a = rgba[..., :3].astype(np.float32), rgba[..., 3].astype(np.float32)/255
             Image.fromarray(rgba).save(folder/'parts'/f'{name}.png')
             doc['layers'].append(dict(name=name, texture=f'parts/{name}.png', group=group, visible=bool(vis)))
+            saved.append((name, group, rgb, a, vis))
         (folder/'layout.json').write_text(json.dumps(doc, ensure_ascii=False, indent=2)+'\n')
-        return layers
+        return saved[::-1]
 
 
 def rest_image(layers):

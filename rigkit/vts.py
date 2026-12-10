@@ -175,6 +175,9 @@ def physics(char, params):
         ph = {k: float(v) for k, v in {**DANGLE_PHYSICS, **d.get('physics', {})}.items()}
         sets.append(setting(d['param'].replace('Param', '', 1), d['param'], ph['length'], ph['mobility'], ph['delay'],
                             ph['accel'], ph['scale'], BODY_INPUTS if d.get('follows') == 'body' else HEAD_INPUTS))
+    if 'ParamCheekSwayX' in params:
+        from .cheek import physics_settings, SOFT
+        sets += physics_settings(**SOFT)
     return {'Version': 3, 'Meta': {
         'PhysicsSettingCount': len(sets), 'TotalInputCount': sum(len(s['Input']) for s in sets),
         'TotalOutputCount': sum(len(s['Output']) for s in sets),

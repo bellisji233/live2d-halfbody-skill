@@ -7,7 +7,7 @@ preview and the checks call it directly.
 
 Order inside apply, per layer:
   hair tip bend -> mouth corners -> own motion (lids, brows, mouth shapes,
-  hair swing) -> head (surface turn, tilt about the neck) -> breath scale
+  hair swing) -> head (tilt about the neck; the turn is parts.PartRig's) -> breath scale
   and body tilt about the waist.
 Hair is evaluated on a lattice and interpolated, so pieces cut from one
 lock move alike along every cut.
@@ -18,7 +18,6 @@ import numpy as np
 
 from .config import Character
 from .context import Context, sample, smooth
-from .surface import Surface
 
 HEAD = ['ParamAngleX', 'ParamAngleY', 'ParamAngleZ']
 COMMON = ['ParamBodyAngleZ', 'ParamBreath']
@@ -32,6 +31,11 @@ def mouth_open_keys(start=0.):
 LEGACY_POSE_KEYS = [0., .49, .5, 1.49, 1.5, 2.49, 2.5, 3.]
 SWITCH_KEYS = [0., .49, .5, 1.]   # two keys around .5: no crossfade between poses
 SIGNED = [-1., 0., 1.]
+# mouth width change at form +1 (wide) and -1 (narrow), (closed, fully open):
+# official samples, open: Hiyori x1.42 / x.71, Haru x1.37 / x.65; closed less
+MOUTH_WIDTH = ((.12, .35), (.12, .3))
+MOUTH_CORE = .7    # x the layer's half width: the part that stretches
+MOUTH_EVEN = .5    # share of the widening spread evenly over the mouth
 # a brow under the front hair shows through it at this share of its opacity
 # (brows.through_bangs; 0: hidden as before)
 THROUGH_BANGS = .4
@@ -48,7 +52,6 @@ class Rig:
         self.char = char
         self.layers = char.layers(names)
         self.ctx = Context(char)
-        self.surface = Surface(char['head'])
         self.locks = char['hair']['locks']
         self.params = self._params()
         self.keys = {a: v for a, v, _ in self.params}
@@ -316,6 +319,22 @@ class Rig:
             w = np.clip((m['open_half']-np.abs(v[:, 0]-m['open_centre']))/m['open_feather'], 0, 1)
             inside = (v[:, 1] > top) & (v[:, 1] < bottom)
             v[inside, 1] += (warped-v[:, 1])[inside]*w[inside]
+        form = p.get('ParamMouthForm', 0)
+        if form and not selected:
+            # the form widens (i, e) or narrows (u, o) the mouth, more the wider
+            # it is open: two parameters give the vowels, as in the official samples
+            wide, narrow = m['form'].get('width', MOUTH_WIDTH)
+            closed_share, open_share = wide if form > 0 else narrow
+            s = 1+form*(closed_share+(open_share-closed_share)*min(o, 1.))
+            cx = m['form']['centre'][0]
+            dx = v[:, 0]-cx
+            # widening, part of it in the flat inside only: stretched evenly the
+            # side outlines thicken and blur. Narrowing evenly: squeezed in the
+            # middle, the top and bottom arcs come to a point
+            R = np.where(dx < 0, -dx.min(), dx.max())+1e-6
+            u = np.abs(dx)/R
+            even = MOUTH_EVEN if form > 0 else 1.
+            v[:, 0] += np.sign(dx)*(s-1)*R*(even*u+(1-even)*smooth(u/MOUTH_CORE))
         return v, op
 
     def _mouth_form(self, v, form):
@@ -413,39 +432,9 @@ class Rig:
         return transformed
 
     def _turn(self, L, v, yaw, pitch):
-        if L.role == 'neck' or (yaw == 0 and pitch == 0):
-            return v.copy()
-        f = self.char['head']['features']
-        centre = None
-        if L.role.startswith(('eye', 'iris')):
-            centre = f['eye_'+L.side]
-        elif L.role == 'brow':
-            centre = f['brow_'+L.side]
-        elif L.role == 'mouth':
-            centre = f['mouth']
-        elif L.role in ('nose', 'nose_turn'):
-            centre = f['nose']
-        out = self.surface.feature(v, centre, yaw, pitch) if centre else self.surface.move(v, yaw, pitch)
-        if L.role == 'hair' and L.neck_hold != 'none':
-            # strands hanging beside the neck stay with the (fixed) neck
-            n = self.char['neck']
-            dn = sample(self.ctx.neck_dist, v)
-            h0, h1 = n['hair_hold']
-            c0, c1 = n['hair_face_clear']
-            w = np.clip(1-(dn-h0)/h1, 0, 1)
-            w = w*w*(3-2*w)*np.clip((sample(self.ctx.face_dist, v)-c0)/c1, 0, 1)
-            if L.neck_hold == 'behind_jaw':
-                # hair behind the jaw beside the neck top stays with the neck
-                # even where it touches the face
-                near = np.clip(1-(dn-h0)/h1, 0, 1)
-                y0, band = n['behind_jaw_from']
-                low = np.clip((v[:, 1]-y0)/band, 0, 1)
-                w = np.maximum(w, near*near*(3-2*near)*low*low*(3-2*low))
-            out = out+(v-out)*w[:, None]
-            bun = self.char['head'].get('bun')
-            if bun and L.name == bun['layer']:
-                out = self.surface.bun_sphere(v, out, yaw, pitch)
-        return out
+        """The head turn itself: rigkit.parts.PartRig (each part on one 3-D
+        head). The base rig only tilts and sways."""
+        return v.copy()
 
     # body ----------------------------------------------------------------
     @property

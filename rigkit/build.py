@@ -10,8 +10,11 @@ from pathlib import Path
 import shutil, sys, time
 
 from .config import Character
-from .rig import Rig
-from . import moc
+from . import moc, parts, cheek
+
+# each part's own deformer starts as a grid like the face's (the back hair
+# stays one affine start: a fine grid over it makes the fit take most of an hour)
+PART_CELL_PX = {'Hair_bang': 12., 'Hair_side': 12., 'Hat': 16.}
 
 
 def build(char_path, out=None, log=print):
@@ -19,9 +22,16 @@ def build(char_path, out=None, log=print):
     out = Path(out) if out else char.dir/'build'
     runtime = out/'runtime'
     meshes = char.meshes()['meshes']
-    rig = Rig(char, [m['name'] for m in meshes])
+    level = (char.get('turn') or {}).get('level', parts.DEFAULT_LEVEL)
+    gain = {k: v*cheek.SOFT_GAIN for k, v in cheek.GAIN.items()}
+    rig = parts.PartRig(char, [m['name'] for m in meshes], meshes, gain=gain, **parts.LEVELS[level])
     t = time.time()
-    moc.write(rig, meshes, runtime, char.model_id, char.canvas, log=log)
+    cells = dict(moc.CELL_PX)
+    moc.CELL_PX.update(PART_CELL_PX)
+    try:
+        moc.write(rig, meshes, runtime, char.model_id, char.canvas, log=log)
+    finally:
+        moc.CELL_PX.clear(); moc.CELL_PX.update(cells)
     shutil.copy2(char.prepared/'texture_00.png', runtime/'texture_00.png')
     log(f'{time.time()-t:.0f} s -> {runtime}')
     return runtime

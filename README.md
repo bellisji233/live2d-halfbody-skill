@@ -12,14 +12,15 @@ Give an AI agent (such as Claude Code) one character illustration or a text desc
 
 ## Features
 
-- Head turns left/right and up/down (parameters ±30; at full range the face turns about 13.5° to each side, 8° up and 6° down); the body leans when the head tilts; body follow and breathing
-- Blinking and winking, eye tracking, eyebrow movement, lip sync, smiling mouth corners
+- Head turns left/right and up/down (parameters ±30; at full range about 25° to each side, 17° up and 14° down), each part turning on one 3-D head: the far eye and brow narrow, the far ear slides behind the cheek, bangs, side hair, back hair, hat and glasses each move their own way; the body leans when the head tilts; body follow and breathing
+- Soft cheeks: the lower cheeks give a little and settle when the head turns or nods
+- Blinking and winking, eye tracking, eyebrow movement, lip sync with vowel mouth shapes (a, i, u, e, o), smiling mouth corners
 - Hair physics in sections: bangs, side locks, back hair or bun; side locks and long hair swing in three sections, each a beat behind the one above; hair bounces when nodding; twin tails each swing from the hair tie; long hair follows the body below the shoulders. Bangs are optional, and the side hair can be tucked behind the ears
 - Necklace pendant swings with the body; drop earrings swing from the earlobes
 - Glasses follow the face
 - Hotkeys: smiling eyes, O-shaped mouth, angry, troubled; wave, open hands and pointing gestures; blush
 
-Not supported: large head turns, full body, arms following the camera continuously.
+Not supported: profile views, full body, arms following the camera continuously.
 
 The output is a model file VTube Studio loads directly (.moc3), not a Cubism Editor project, so the Editor can't open it. For production-grade results (finer physics, more expressions), import the separated layers into Cubism Editor and rig them again. Suited to front-facing half-body characters with short hair, hair past the shoulders or twin tails.
 
@@ -65,7 +66,7 @@ Tested on macOS. Not tested on Windows.
 2. Install dependencies: `pip install -r requirements.txt`
 3. Tell the agent "Make a VTube Studio avatar from this illustration" with the image path, or describe the character you want.
 
-One character takes 18–22 generated images and one See-through run; from illustration to VTube Studio is about an hour, see [FAQ](#faq).
+One character takes 18–22 generated images and one See-through run (two more if the closed and smiling eyes split by the agent aren't clean); from illustration to VTube Studio is about an hour, see [FAQ](#faq).
 
 ## FAQ
 
@@ -81,17 +82,22 @@ Timings from the third character (glasses):
 | 4. See-through layer separation (Hugging Face, runs alongside step 3) | about 5 min | Agent, asks you before uploading |
 | 5. Split layers and merge with the See-through result | about 2 min | Agent |
 | 6. Blush and three gestures: 4 more images | about 7 min | Agent |
-| 7. Estimate positions, check the art, build the model | about 1 min | Agent |
+| 7. Estimate positions, check the art, fill hidden areas, build the model | about 3 min (about 13 min when long side locks don't fit the mesh grid) | Agent |
 | 8. Self-check, install into VTube Studio | 1–2 min | Agent |
 | 9. Check the avatar in VTube Studio | 5–10 min | You |
 
-Machine time adds up to about 30–45 minutes; with your approval and check, a character can be in VTube Studio within an hour if nothing goes wrong. The number of variants depends on whether the character has a hat or hair accessory, bangs, side hair in front of the ears, and pendants.
+Machine time adds up to about 30–45 minutes (10–20 more if the closed and smiling eyes also go through See-through); with your approval and check, a character can be in VTube Studio within an hour if nothing goes wrong. The number of variants depends on whether the character has a hat or hair accessory, bangs, side hair in front of the ears, and pendants.
 
 When the Codex or See-through quota runs out, the run stops at that step. Run it again once the quota resets; images already generated are not redone.
 
 ## Language
 
 The skill instructions (`SKILL.md`, `references/`) and script messages are in Chinese. The agent reads them as they are; talk to it in any language.
+
+## Credits
+
+- The head turn follows how the parts of Live2D's official sample models (Hiyori, Haru, Natori, Ren, Mao) move against each other.
+- The idea of the soft cheeks comes from Furinaaa's Live2D work.
 
 ## License
 

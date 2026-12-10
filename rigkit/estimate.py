@@ -220,12 +220,12 @@ def estimate(art: Path, name: str):
 
     cfg = {
         'name': name, 'model_id': 'Model', 'canvas': [W, H], 'art': '', 'prepared': 'prepared',
+        'turn': {'level': 'OB'},
         'layers': {},
         'head': {
             'pivot': pivot, 'tilt_deg': 10,
             'face': {'centre': [round(float(cx)), round(float(cy))], 'rx': round(float(fw/2*.97)),
                      'ry_up': round(float(cy-face[1])), 'ry_down': round(float(chin-cy))},
-            'silhouette': 2.0, 'yaw_px': round(38*sw, 1), 'pitch_px': [round(22.5*sh, 1), round(16*sh, 1)], 'rigid': .6,
             'features': feats,
             'nose_turn': {'strength': .33, 'show': .75, 'fade': .65},
         },

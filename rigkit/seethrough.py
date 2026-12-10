@@ -25,6 +25,11 @@ in See-through's own environment, SEETHROUGH_DIR): nothing is sent, no
 quota. Verified on an Apple M5 Pro with 24 GB at 1280: the whole image in
 about 21 minutes, the head pass alone (--head-from) in about 9.
 
+See-through's two ears stay layers of their own (Ear_L/R, under the face):
+the per-part head turn moves them apart from the cheek. The mouths, the nose
+and the angry / troubled brows are ours (the variant's difference): their
+hard cut edge is softened when saved (split.soften_edge).
+
 An expression variant run through See-through (seethrough-D5-eyes-closed,
 seethrough-D6-eyes-smile next to seethrough/) gives the closed or smiling
 eye: split takes that run's lash layer in place of ours.
@@ -48,7 +53,7 @@ import numpy as np
 import cv2
 from PIL import Image
 
-from .split import (Stack, load, components, _u8, dilate, erode, keep_large, fill_holes, rest_image, sheet,
+from .split import (Stack, load, components, _u8, dilate, erode, keep_large, fill_holes, rest_image, sheet, crease_arc,
                     figure_alpha, lum, align, colour_fit, apply_colour_fit, twin_tails, PALETTE)
 
 ST_PARTS = {                      # our layer -> See-through layers, bottom first
@@ -63,6 +68,7 @@ LOCKS = ['Hair_Side_R', 'Hair_Side_L', 'Hair_Bang']   # split out of See-through
 FEATURES = {'Brow_Neutral_L': 'eyebrow-r', 'Brow_Neutral_R': 'eyebrow-l',
             'Eye_White_L': 'eyewhite-r', 'Eye_White_R': 'eyewhite-l',
             'Iris_L': 'irides-r', 'Iris_R': 'irides-l'}
+SOFT_EDGE = ('Mouth_', 'Nose', 'Brow_Angry', 'Brow_Troubled')   # ours, softened when saved
 LASHES = {'L': 'eyelash-r', 'R': 'eyelash-l'}        # cut into our lash, crease and lower lash
 # expression variants See-through may be run on (ART/seethrough-<variant>/):
 # its lash layer of the variant is then our closed or smiling eye
@@ -287,7 +293,54 @@ def restore_back(art, layers, st=None, log=print):
     Image.fromarray(np.round(np.clip(back, 0, 255)).astype(np.uint8)).save(layers/'parts'/'Hair_Back.png')
 
 
-def expression_lashes(art, B, R, pad_top, log=print):
+CREASE_TO_ART = True   # match the lid crease of the closed / smiling eye to the variant (crease_to_art)
+CREASE_BAND = 2        # px: what is this near the crease arc is not the lash
+CREASE_REACH = 4.      # px: every visible pixel this near the arc (and nearer it than the lash) is matched
+CREASE_SMOOTH = 3.     # px: the depth ratio is smoothed along the arc over this
+
+
+def crease_to_art(rgb, a, art, face):
+    """See-through draws the lid crease of a closed or smiling eye heavier and
+    greyer than the variant has it (1.6-3.3 times as dark on four
+    characters). Only that arc is matched to the art: its alpha scaled by
+    how much darker than the skin the art is there (smoothed along the arc,
+    so the soft edge See-through drew stays), its colour solved from the art
+    over See-through's skin. rgb 0-255, a 0-1, art: the variant aligned and
+    colour-fitted, face: See-through's face (rgb, a). Returns rgb, a and the
+    crease's darkness over the skin before and after, as a share of the art's."""
+    arc = crease_arc(a > .3)
+    if not arc.any():
+        return rgb, a, None
+    # the lash is the main piece left; small pieces split off by the arc (a
+    # hooked end of the crease) near it belong to the crease
+    rest = components((a > .3) & ~dilate(arc, CREASE_BAND), 1)
+    lash = max(rest, key=lambda c: c.sum()) if rest else np.zeros_like(arc)
+    d_arc = cv2.distanceTransform(_u8(~arc), cv2.DIST_L2, 5)
+    for c in rest:
+        if c is not lash and d_arc[c].min() <= 2*CREASE_REACH:
+            arc = arc | c
+        elif c is not lash:
+            lash = lash | c
+    d_arc = cv2.distanceTransform(_u8(~arc), cv2.DIST_L2, 5)
+    d_lash = cv2.distanceTransform(_u8(~lash), cv2.DIST_L2, 5)
+    band = (a > .02) & (d_arc <= CREASE_REACH) & (d_arc < d_lash)      # the arc with its soft fringe and ends
+    skin = face[0]
+    dark = lambda c: np.clip(skin-c, 0, None).sum(2)
+    d_layer = dark(skin*(1-a[..., None])+rgb*a[..., None])
+    d_art = dark(art)
+    s = np.where(d_layer > 3, np.clip(d_art/np.maximum(d_layer, 1e-3), 0, 1), 1.).astype(np.float32)
+    w = band.astype(np.float32)
+    s = cv2.GaussianBlur(s*w, (0, 0), CREASE_SMOOTH)/np.maximum(cv2.GaussianBlur(w, (0, 0), CREASE_SMOOTH), 1e-3)
+    a2 = a.copy(); a2[band] = a[band]*s[band]
+    rgb2 = rgb.copy()
+    ok = band & (a2 > .01)
+    rgb2[ok] = np.clip(skin[ok]+(art[ok]-skin[ok])/a2[ok][:, None], 0, 255)
+    after = dark(skin*(1-a2[..., None])+rgb2*a2[..., None])
+    total = max(float(d_art[band].sum()), 1e-3)
+    return rgb2, a2, (float(d_layer[band].sum())/total, float(after[band].sum())/total)
+
+
+def expression_lashes(art, B, R, pad_top, log=print, face=None):
     """Our closed and smiling eyes from See-through's lash layer of D5 / D6,
     for each variant See-through has been run on. Shifted and recoloured as
     our split takes the variant (align, colour_fit). A run of the whole
@@ -317,14 +370,22 @@ def expression_lashes(art, B, R, pad_top, log=print):
         else:
             log(f'  {st.name} 里没有睫毛层，{ours} 用自拆')
             continue
+        target = apply_colour_fit(img, fit)[0] if CREASE_TO_ART and face is not None else None
+        notes = []
         for s, (rgb, a) in sides.items():
             rgb, _ = apply_colour_fit(move(rgb), fit)
-            out[f'{ours}_{s}'] = (rgb.astype(np.float32), np.clip(move(a), 0, 1).astype(np.float32))
-        log(f'  {ours}_L/R：See-through 拆 {variant} 的睫毛层，对位偏移 {np.hypot(dx, dy):.1f} px')
+            a = np.clip(move(a), 0, 1)
+            if target is not None:
+                rgb, a, r = crease_to_art(rgb, a, target, face)
+                if r:
+                    notes.append(f'{s} {r[0]:.1f}→{r[1]:.1f}')
+            out[f'{ours}_{s}'] = (rgb.astype(np.float32), a.astype(np.float32))
+        log(f'  {ours}_L/R：See-through 拆 {variant} 的睫毛层，对位偏移 {np.hypot(dx, dy):.1f} px'
+            + (f'；双眼皮深浅按原图（原图的倍数 {"，".join(notes)}）' if notes else ''))
     return out
 
 
-def plan_as_drawn(art, base_layers, out, pad_top=0, log=print):
+def plan_as_drawn(art, base_layers, out, pad_top=0, log=print, ears=True):
     """See-through's layers as it draws them, colour included: nothing of the
     art is fitted into them, so no part carries a pixel of its neighbour. Ours
     only where See-through has nothing (expressions, unless it has been run on
@@ -361,6 +422,21 @@ def plan_as_drawn(art, base_layers, out, pad_top=0, log=print):
         # it lies over the face: under it, the forehead See-through paints on
         # under the hair shows over the hairline as a hard shadow
         extra.append((top+1, 'Hair_Front', S['front hair']))
+    if ears and ('ears-r' in S or 'ears' in S):
+        # each ear its own layer under the face, as See-through draws it (whole,
+        # its root painted on under the cheek): a per-part head turn slides the
+        # far ear behind the cheek. Out of the face, the cheek line is the face's own
+        parts['Face_Skin'] = [x for x in parts['Face_Skin'] if not x.startswith('ears')]
+        if 'ears-r' in S and 'ears-l' in S:
+            sides = {'L': S['ears-r'], 'R': S['ears-l']}           # See-through's -r: the character's right
+        else:
+            rgb, a = S['ears']
+            xs = np.nonzero(S['face'][1] > .5)[1]
+            mid = int(round(.5*(xs.min()+xs.max())))
+            sides = {s: (rgb, np.where((np.arange(W) < mid)[None, :] == (s == 'L'), a, 0).astype(np.float32))
+                     for s in 'LR'}
+        for s in 'RL':                                              # (inserted from the top: L ends up first)
+            extra.append((names.index('Face_Skin'), f'Ear_{s}', sides[s]))
     if 'earwear' in S:
         rgb, a = S['earwear']
         pieces = sorted(components(a > .5, 30), key=lambda c: np.nonzero(c)[1].min())
@@ -373,11 +449,12 @@ def plan_as_drawn(art, base_layers, out, pad_top=0, log=print):
     for at, n, _ in sorted(extra, key=lambda e: -e[0]):            # from the top: lower positions hold
         layout.insert(at, dict(name=n, group='head', visible=True))
         R[n] = (np.zeros((H, W, 3), np.float32), np.zeros((H, W), np.float32))
-        log(f'  {n}：See-through 的{dict(Glasses="眼镜", Hair_Front="前发").get(n, "耳饰")}，{int((dict((e[1], e[2]) for e in extra)[n][1] > .5).sum())} px')
+        log(f'  {n}：See-through 的{dict(Glasses="眼镜", Hair_Front="前发", Ear_L="耳朵", Ear_R="耳朵").get(n, "耳饰")}，{int((dict((e[1], e[2]) for e in extra)[n][1] > .5).sum())} px')
     names = [l['name'] for l in layout]
     used = {s for v in parts.values() for s in v} | set(FEATURES.values()) | set(LASHES.values()) \
         | {'front hair', 'nose', 'mouth'} | ({'eyewear'} if any(e[1] == 'Glasses' for e in extra) else set()) \
-        | ({'earwear'} if 'earwear' in S else set())
+        | ({'earwear'} if 'earwear' in S else set()) \
+        | ({'ears', 'ears-l', 'ears-r'} & set(S) if any(e[1].startswith('Ear_') for e in extra) else set())
     if set(S)-used:
         log(f'  没有用到的 See-through 图层：{"、".join(sorted(set(S)-used))}')
     # the hat as both splits have it: See-through's alone runs on over the face
@@ -404,7 +481,7 @@ def plan_as_drawn(art, base_layers, out, pad_top=0, log=print):
     # closed and smiling eyes as See-through draws them, when it has been run on
     # that variant: ours carry what the image model redrew beside the eye (a
     # stretch of the cheek line by the ear) and ragged edges
-    shapes.update({n: v for n, v in expression_lashes(art, B, R, pad_top, log).items() if n in R})
+    shapes.update({n: v for n, v in expression_lashes(art, B, R, pad_top, log, S.get('face')).items() if n in R})
     vis = {l['name']: l['visible'] for l in layout}
     order = [l['name'] for l in layout][::-1]
     group = {l['name']: l['group'] for l in layout}
@@ -701,6 +778,9 @@ def plan_as_drawn(art, base_layers, out, pad_top=0, log=print):
         head = np.abs(s1-np.float32(PALETTE['hair'])).max(2) < 60
         if 'Face_Skin' in shapes:
             head |= shapes['Face_Skin'][1] > .5
+        for n in ('Ear_L', 'Ear_R'):
+            if n in shapes:
+                head |= shapes[n][1] > .5
         owner = np.stack([cv2.distanceTransform(_u8(~m), cv2.DIST_L2, 5) for m in (head, *tails)]).argmin(0)
         # a loose strand across the line between them goes whole to the part it
         # hangs from (the solid hair at its upper end), or it comes apart in a swing
@@ -736,6 +816,8 @@ def plan_as_drawn(art, base_layers, out, pad_top=0, log=print):
             stack.given.add(n)
         else:
             stack.add(n, group[n], R[n][0], R[n][1], vis[n])      # expressions: our split
+            if n.startswith(SOFT_EDGE):
+                stack.soft.add(n)
     layers = stack.save(out)
     rest = rest_image(layers)
     fig = figure_alpha(B) > .5

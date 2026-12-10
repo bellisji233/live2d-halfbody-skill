@@ -8,9 +8,13 @@ folder that rigkit.build reads. Pixels are never changed: only crops,
 meshes and atlas placement are decided here.
 
 Meshes by role:
-  head layers that bend with the surface (face, hair, ears, neck, blush)
+  hair
       cells of the hair lattice, clipped to the layer: neighbouring layers
       share vertices along their seams, so they bend alike;
+  face, ears, neck, blush
+      cells of a finer lattice (FACE_STEP): the per-part turn bends the face
+      far more than the hair, and a coarse mesh shows the bend as kinks at
+      triangle edges (a fine mesh on the big back hair makes the build slow);
   eye lashes and the eye mask
       rows on the lid contours, so the lid closes along real rows;
   open mouth
@@ -33,7 +37,7 @@ import cv2
 from PIL import Image
 
 from .config import Character, through_name
-from .context import Context
+from .context import Context, Lattice
 from .rig import Rig
 
 ATLAS = 4096
@@ -41,6 +45,7 @@ PAD = 4            # px around each piece in the atlas (bilinear and mipmap blee
 MARGIN = 3         # px of transparent margin kept around a layer's pixels
 BODY_CELL = 24.    # px
 THROUGH_MIN = 20   # px of a brow under a hair layer, at any brow form, for that layer to clip a copy
+FACE_STEP = 14     # px: the lattice of the head layers that are not hair
 
 
 def dilate_color(rgba):
@@ -169,6 +174,7 @@ def prepare(char_path, out=None, log=print):
     out.mkdir(parents=True, exist_ok=True)
     W, H = char.canvas
     ctx = Context(char)
+    fine = Lattice(dict(char['hair']['lattice'], step=FACE_STEP), char['canvas'])
     layers = through_layers(char, list(char.layout['layers']), log)
     names = [l['name'] for l in layers]
     for side in 'LR':
@@ -202,7 +208,7 @@ def prepare(char_path, out=None, log=print):
         elif L.group in ('body', 'pose'):
             verts, tris = grid(w, h, max(2, int(np.ceil((w-1)/BODY_CELL))+1), max(2, int(np.ceil((h-1)/BODY_CELL))+1))
         elif L.role in ('face', 'hair', 'neck', 'cheek'):
-            verts, tris = lattice_mesh(ctx.lattice, (x0, y0, x1, y1))
+            verts, tris = lattice_mesh(ctx.lattice if L.role == 'hair' else fine, (x0, y0, x1, y1))
         else:
             nx, ny = {'brow': (9, 4), 'eye_white': (13, 11), 'iris': (13, 11), 'eye_lower': (13, 11)}.get(L.role, (9, 7))
             verts, tris = grid(w, h, nx, ny)
