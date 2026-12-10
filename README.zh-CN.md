@@ -6,9 +6,9 @@
 
 ![第二个角色：静止、三个手势、手势中转头、脸红](assets/示例.jpg)
 
-![第二个角色在 VTube Studio 里：说话、眨眼、表情、手势](assets/demo-beret.gif) ![毛线帽角色：长发摆动、眨眼、笑眼、O 型嘴、转头](assets/demo-beanie.gif)
+![贝雷帽角色在 VTube Studio 里：转头、说话、单眼眨眼、笑眼、O 型嘴](assets/demo-beret.gif) ![毛线帽角色：转头、长发摆动、说话、笑眼](assets/demo-beanie.gif)
 
-![第三个角色：没有刘海、头发别在耳后、眼镜、耳坠](assets/demo-glasses.gif) ![第四个角色：双马尾从发绳往下各自摆动，眼镜、表情和手势](assets/demo-twintails.gif)
+![眼镜角色：没有刘海、头发别在耳后，眼镜和耳坠跟着头转，表情](assets/demo-glasses.gif) ![双马尾角色：转头，双马尾从发绳往下各自摆动，单眼眨眼、笑眼](assets/demo-twintails.gif)
 
 ## 能做什么
 

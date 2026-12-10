@@ -6,9 +6,9 @@ Give an AI agent (such as Claude Code) one character illustration or a text desc
 
 ![Second character: rest pose, three gestures, head turn during a gesture, blush](assets/示例.jpg)
 
-![Second character in VTube Studio: talking, blinking, expressions, gestures](assets/demo-beret.gif) ![Beanie character: long hair swinging, blinking, smiling eyes, O mouth, head turns](assets/demo-beanie.gif)
+![Beret character in VTube Studio: head turns, talking, winking, smiling eyes, O mouth](assets/demo-beret.gif) ![Beanie character: head turns, long hair swinging, talking, smiling eyes](assets/demo-beanie.gif)
 
-![Third character: no bangs, hair tucked behind the ears, glasses, earrings](assets/demo-glasses.gif) ![Fourth character: twin tails swinging from the hair ties, glasses, expressions and a gesture](assets/demo-twintails.gif)
+![Glasses character: no bangs, hair behind the ears, glasses and earrings turning with the head, expressions](assets/demo-glasses.gif) ![Twin-tail character: head turns, twin tails swinging from the hair ties, winking, smiling eyes](assets/demo-twintails.gif)
 
 ## Features
 
