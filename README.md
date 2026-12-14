@@ -4,6 +4,10 @@ English | [简体中文](README.zh-CN.md)
 
 Give an AI agent (such as Claude Code) one character illustration or a text description, and it builds a half-body Live2D avatar for streaming in VTube Studio, step by step. No manual modeling, no Cubism Editor, no mesh editing.
 
+[![Try Half-body Live2D Avatar Skill on Socialistic](https://socialistic.ai/api/embed/live2d-halfbody-skill-60071e?lang=en)](https://socialistic.ai/en/skill/live2d-halfbody-skill-60071e?utm_source=github&utm_medium=readme&utm_campaign=20261204-character-design-tools&utm_content=badge)
+
+Try it directly in your browser without setting up local Python, ffmpeg, or a See-through token: [upload an illustration or layered PSD to generate a VTube Studio-ready .moc3](https://socialistic.ai/en/skill/live2d-halfbody-skill-60071e?utm_source=github&utm_medium=readme&utm_campaign=20261204-character-design-tools&utm_content=hyperlink) along with separated layers.
+
 ![Second character: rest pose, three gestures, head turn during a gesture, blush](assets/示例.jpg)
 
 ![Beret character in VTube Studio: head turns, talking, winking, smiling eyes, O mouth](assets/demo-beret.gif) ![Beanie character: head turns, long hair swinging, talking, smiling eyes](assets/demo-beanie.gif)
