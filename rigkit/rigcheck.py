@@ -1,6 +1,7 @@
 """Does the built model move as the rig says? The runtime (moc3) and the rig
-itself, rasterised from the prepared meshes, on fourteen poses: turns, the
-cheeks swung, the eyes half shut, shut and smiling.
+itself, rasterised from the prepared meshes, on eighteen poses: turns, the
+cheeks swung, the eyes half shut, shut and smiling, and the mouth opening
+in its forms (at the opening's keys, where the model holds the rig exactly).
 
   python -m rigkit.rigcheck CHARACTER_JSON [RUNTIME_DIR] [--out PNG]
 
@@ -19,6 +20,7 @@ from PIL import Image
 
 from .config import Character
 from .render import _raster, render as moc_render
+from .rig import mouth_open_keys
 from . import parts, cheek
 
 BG = (246, 242, 238)
@@ -87,6 +89,15 @@ def rig_render(meshes, tex, rig, params, box, bg=BG):
     return Image.fromarray((np.clip(canvas[..., :3], 0, 1)*255+.5).astype(np.uint8))
 
 
+def mouth_poses(char):
+    """The mouth at the opening's keys: the drawn closed mouth and the open
+    one both showing, the open one alone, half and fully open; smiling and
+    pursed."""
+    k = mouth_open_keys(char['mouth'].get('open_from', 0.))
+    return [{'ParamMouthOpenY': k[-4], 'ParamMouthForm': 1.}, {'ParamMouthOpenY': k[-3], 'ParamMouthForm': -1.},
+            {'ParamMouthOpenY': k[-2]}, {'ParamMouthOpenY': 1., 'ParamMouthForm': 1.}]
+
+
 def check(char_path, runtime=None, out=None, log=print):
     char = Character(char_path)
     meshes = char.meshes()['meshes']
@@ -99,7 +110,7 @@ def check(char_path, runtime=None, out=None, log=print):
     f = char['head']['face']; W = f['rx']; cx, cy = f['centre']
     box = (int(cx-1.5*W), int(cy-1.3*W), int(cx+1.5*W), int(cy+1.3*W))
     tiles, worst = [], 0
-    for p in POSES:
+    for p in POSES+mouth_poses(char):
         a = np.asarray(moc_render(runtime, manifest, p, None, BG).convert('RGB'))[box[1]:box[3], box[0]:box[2]].astype(int)
         b = np.asarray(rig_render(meshes, tex, rig, p, box)).astype(int)
         d = np.abs(a-b).max(2)

@@ -24,7 +24,7 @@ import cv2
 from PIL import Image, ImageFont
 
 from .config import Character
-from .split import load, align, art_figure, figure_alpha
+from .split import load, align, align_label, art_figure, figure_alpha
 
 CYAN = (78, 205, 235)                   # a VTS-like page: white clothes and pale skin show their gaps
 
@@ -150,8 +150,8 @@ def check(char_path):
     # ---- 透出背景 ----
     report += ['## 透出背景', '']
     groups = {l['name']: l['group'] for l in layers}
-    poses = [n for n in names if groups.get(n) == 'pose']
-    stacks = [('静止', visible)]+[(n.replace('Pose_', ''), [m for m in names if m == n or (
+    poses = [n for n in names if groups.get(n) == 'pose' and not n.endswith('_Front')]
+    stacks = [('静止', visible)]+[(n.replace('Pose_', ''), [m for m in names if m in (n, n+'_Front') or (
         m in visible and groups.get(m) not in ('body', 'pose'))]) for n in poses]
     tiles = []
     for label, stack in stacks:
@@ -169,7 +169,7 @@ def check(char_path):
         pad = json.loads(meta.read_text()).get('pad_top', 0)
         B = load(src/'A0-base.png', pad)
         s1 = src/'S1-segment.png'
-        fig = art_figure(B, align(load(s1, pad), B)[0])[0] if s1.exists() else figure_alpha(B)
+        fig = art_figure(B, align_label(load(s1, pad), B)[0])[0] if s1.exists() else figure_alpha(B)
         if fig.shape == rest.shape:
             paper = (B.min(2) > 240) & (np.ptp(B, 2) < 8)
             # not on or next to page white (the soft rim of a gap between strands)
@@ -192,7 +192,9 @@ def check(char_path):
     # ---- 夹带 ----
     report += ['## 夹带', '']
     stray = []
-    for n in names:
+    # a gesture's front piece is in pieces by design: one where the hand
+    # crosses each strand
+    for n in [n for n in names if not n.endswith('_Front')]:
         a = (A[n] > .2).astype(np.uint8)
         k, lab, st, _ = cv2.connectedComponentsWithStats(a)
         if k <= 2:

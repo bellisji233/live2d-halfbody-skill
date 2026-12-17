@@ -853,6 +853,7 @@ BOW_GIVE = .7     # a band's bow takes this much of the hair's stretch under it 
 BOW_BACK = .3     # x W: hair behind a band's bow goes with the bow this close to it
 ROOT_SPAN = .35   # x W: a hairline's roots go with the forehead, handing over to the hair's own motion over this
 CLIP_RING = 15.   # px around a clip over which the hair hands over to it
+RIBBON_BLEND = 40.   # px below the cut over which Hat_Ribbon hands over from the hat's turn to its knot's
 HAIR_FIELD = True  # each hair layer's turn as one smooth field (hairwarp.Field)
 HAIR_SWAY = True   # the swing bends the whole lock from its root (official sway)
 HAT_BAND = True    # a headband pulls no hair to its nearest point; it goes with the hair under it
@@ -923,6 +924,8 @@ def kind_of(L):
         return 'back'
     if n.startswith('Hair_Bang') or n.startswith('Hair_Brow_Junction'):
         return 'bang'
+    if n == 'Hat_Ribbon':
+        return 'hat'       # cut off the hat's bow: turns with the hat, swings as its own lock
     if L.role == 'hair':
         return 'side'
     if n in ('Hat', 'Hat_Behind'):
@@ -1049,6 +1052,20 @@ class PartRig(cheek.CheekRig):
     def _turn(self, L, v, yaw, pitch):
         if yaw == 0 and pitch == 0:
             return v.copy()
+        if L.name == 'Hat_Ribbon' and not getattr(self, '_ribbon_inner', False):
+            # a ribbon hanging off the hat: at the cut it goes as the hat does
+            # (no seam at the knot); below, it moves whole with the knot. Turned
+            # as the hat all the way down, the tails (outside the hat's outline)
+            # were squeezed to a sliver on the far side
+            knot = self._ribbon_knot()
+            self._ribbon_inner = True
+            try:
+                both = self._turn(L, np.vstack([v, knot]), yaw, pitch)
+            finally:
+                self._ribbon_inner = False
+            out, knot_out = both[:-1], both[-1]
+            t = smooth((v[:, 1]-knot[0, 1])/RIBBON_BLEND)[:, None]
+            return out+(v+(knot_out-knot[0])-out)*t
         H = self.head3d
         phi, psi = H.angles(yaw, pitch)
         k = self.kinds[L.name]
@@ -1179,6 +1196,15 @@ class PartRig(cheek.CheekRig):
         if L.role == 'hair' and L.neck_hold != 'none':
             out = self._neck_hold(L, v, out)
         return out
+
+    def _ribbon_knot(self):
+        """Where Hat_Ribbon hangs from: the middle of its top rows (its lock's root)."""
+        if not hasattr(self, '_knot'):
+            a = _alpha(self.char, 'Hat_Ribbon') > .5
+            y0 = int(self.locks['Hat_Ribbon']['root'][0])
+            ys, xs = np.nonzero(a[y0:y0+8])
+            self._knot = np.array([[float(xs.mean()), float(y0)]])
+        return self._knot
 
     def _hair_field(self, L, yaw, pitch):
         # under a cap whose band goes with the head, bangs and side locks are

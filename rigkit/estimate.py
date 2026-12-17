@@ -125,6 +125,11 @@ def estimate(art: Path, name: str):
     mouth_closed = B('Mouth_Closed', 128)
     feats['nose'] = _centre(nose) if nose is not None else [round(cx), round((cy+mouth_closed[1])/2)]
     feats['mouth'] = _ink_centre(art, layout, 'Mouth_Closed')
+    # the face's tilt, from the line through the irises: the mouth opens and
+    # closes along the face's own axes (mouth.tilt)
+    (xl, yl), (xr, yr) = sorted((lambda ys, xs: (xs.mean(), ys.mean()))(*np.nonzero(A(f'Iris_{s}') > 128))
+                                for s in 'LR')
+    tilt = float(np.degrees(np.arctan2(yr-yl, xr-xl)))
     neck = B('Neck', 128)
     neck_cx = (neck[0]+neck[2])/2
     pivot = [round(float(neck_cx)), round(float(chin+.1*fh))]
@@ -187,6 +192,14 @@ def estimate(art: Path, name: str):
         param = 'ParamHair'+nm[5:].replace('_', '')
         locks[nm] = three(dict(param=param, swing=round(37.5*sw, 1), pitch=round(22*sh, 1), root=[y0, round(float(b[3]-y0))],
                                seam=False), param, long=True)
+    b = B('Hat_Ribbon', 0)
+    if b is not None:
+        # ribbon tails hanging from a bow on the hat: three segments from the
+        # knot (the layer's top edge, where it was cut off the hat); not pinned
+        # to the face or held at a seam, nothing else hangs from that line
+        param = 'ParamHatRibbon'
+        locks['Hat_Ribbon'] = three(dict(param=param, swing=round(32*sw, 1), pitch=round(22*sh, 1),
+                                         root=[int(b[1]), round(float(b[3]-b[1]))], seam=False, anchor=False), param)
     if 'Hair_Tail_L' in locks and 'Hair_Back' in locks:
         # the tails swing; what hangs at the nape stays close to the head
         locks['Hair_Back']['swing'] = round(locks['Hair_Back']['swing']*.3, 1)
@@ -241,8 +254,9 @@ def estimate(art: Path, name: str):
             'open_layer': 'Mouth_Open', 'curve': {'centre': round(float((mo[0]+mo[2])/2)), 'half': round(float((mo[2]-mo[0])/2))},
             'open_band': [round(float(mo[1]-15*sh)), round(float(mo[3]+26*sh))], 'open_centre': feats['mouth'][0],
             'open_half': round(float((mo[2]-mo[0])/2+30*sw)), 'open_feather': 20,
-            'closed_line': [feats['mouth'][1], 9], 'variants': variants, 'open_from': .1,
-            'form': {'centre': feats['mouth'], 'half': round(float(mw/2)), 'lift': round(5*sh, 1), 'drop': round(4*sh, 1)}},
+            'variants': variants, 'open_from': .1,
+            'form': {'centre': feats['mouth'], 'half': round(float(mw/2)), 'lift': round(5*sh, 1), 'drop': round(4*sh, 1)},
+            'tilt': round(tilt, 1)},
         'hair': {
             'locks': locks, 'anchor_layer': 'Face_Ear_Contour', 'anchor_pin': [45, 55], 'seam': [3, 30], 'root_power': 1.35,
             'bend': {'centre_x': round(float(cx)), 'width': round(float(fw/2*1.47)), 'amount': .18},
@@ -267,7 +281,7 @@ def estimate(art: Path, name: str):
                               'turn': [.24, .16], 'shift': [round(-11*sw), round(9*sh)],
                               'blend_x': [round(float(b[0]+40)), 75], 'blend_y': [round(float(b[3]-35)), 70]}
         cfg['layers']['Hair_Bun'] = {'warp': 'Bun'}
-    poses = [n for n in names if n.startswith('Pose_')]
+    poses = [n for n in names if n.startswith('Pose_') and not n.endswith('_Front')]
     if poses:
         cfg['poses'] = {'layers': [[n, 'ParamPose'+n[5:]] for n in poses], 'priority': poses[::-1]}
     if any(n.startswith('Cheek_Flush_') for n in names):

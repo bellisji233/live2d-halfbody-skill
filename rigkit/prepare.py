@@ -248,7 +248,7 @@ def _mouth_mesh(ctx, char, crop):
     x0, y0, x1, y1 = crop
     nx, ny = 17, 9
     xx = np.linspace(x0+.5, x1-.5, nx)
-    up, lo, _ = ctx.mouth_contours(xx)
+    up, lo = ctx.mouth_contours(xx)
     bottom = char['mouth']['open_band'][1]
     rows = [np.full(nx, y0+.5), up-2, up, up+(lo-up)/3, up+(lo-up)*2/3, lo, lo+2, np.full(nx, bottom), np.full(nx, y1-.5)]
     rows = np.clip(np.stack(rows), y0+.5, y1-.5)

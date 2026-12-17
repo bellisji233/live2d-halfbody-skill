@@ -37,6 +37,8 @@ EYE_SOLID = 120   # ... and faint pixels (alpha under this) not next to solid on
 FOREIGN_HUE = 18   # OpenCV hue units (2 degrees each)
 HOLE_MAX = 1500   # px: holes in the back hair up to this size are closed
 HAT_RAMP = 14     # px over which a hat's side hands over to the part behind the locks
+CLIP_THICK = 4.5   # px, 2 x area / outline: a clip is a blob, not a strand (strand ends 2-4, clips 5.6-8.5)
+CLIP_SAT = 25      # a clip is this much more saturated than the hair's median (clips +41..+109, a pink sheen +0)
 
 
 def _read(p):
@@ -58,6 +60,19 @@ def accessory_mask(bgra):
     mode = np.bincount(h[a], minlength=180).argmax()
     dist = np.minimum(np.abs(h-mode), 180-np.abs(h-mode))
     seed = (a & (dist > 30) & (s > 60)).astype(np.uint8)
+    # a clip is a blob more saturated than the hair. Hair whose colour shifts
+    # toward its tips shifts hue too: peach ends come in thin streaks (毛线帽),
+    # a pink sheen is no more saturated than the rest of the hair (蓝贝雷帽,
+    # where half the bangs were held as one rigid clip and kinked on a turn)
+    s_hair = float(np.median(s[a])) if a.any() else 0.
+    n, lab, st, _ = cv2.connectedComponentsWithStats(seed)
+    for i in range(1, n):
+        x, y, w, h, area = st[i]
+        m = lab[y:y+h, x:x+w] == i
+        cnt = cv2.findContours(m.astype(np.uint8), cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE)[0]
+        thick = 2*area/max(sum(cv2.arcLength(c, True) for c in cnt), 1.)
+        if thick < CLIP_THICK or np.median(s[y:y+h, x:x+w][m]) < s_hair+CLIP_SAT:
+            seed[y:y+h, x:x+w][m] = 0
     k = _k
     # clips in the hair's own hue (a blue pin on blue hair): blobs both
     # saturated and bright (the hair's saturated strand lines are dark)

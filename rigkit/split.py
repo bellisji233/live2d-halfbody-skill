@@ -151,6 +151,28 @@ def align(img, ref):
     return out, (float(dx), float(dy)), float(resp)
 
 
+# a colour map aligned on its grey levels can lock onto the wrong match: flat
+# fills have none of the base's shading (blue beret: 7.2 px off, the outlines
+# lined up at 0.8). Past this many px apart, the outline match is taken; on
+# the four earlier characters the two agree within 0.6 px and nothing changes.
+LABEL_ALIGN_GAP = 2.
+
+
+def align_label(img, ref):
+    """align() for a colour map: by the figure's outline when the grey-level
+    match disagrees with it by more than LABEL_ALIGN_GAP px."""
+    out, (dx, dy), resp = align(img, ref)
+    fig = lambda x: (np.asarray(x).min(2) < 235).astype(np.float32)
+    win = cv2.createHanningWindow(ref.shape[1::-1], cv2.CV_32F)
+    (mx, my), _ = cv2.phaseCorrelate(fig(ref), fig(img), win)
+    if np.hypot(dx-mx, dy-my) <= LABEL_ALIGN_GAP:
+        return out, (dx, dy), resp, False
+    M = np.float32([[1, 0, -mx], [0, 1, -my]])
+    out = cv2.warpAffine(img, M, img.shape[1::-1], flags=cv2.INTER_LINEAR,
+                         borderMode=cv2.BORDER_CONSTANT, borderValue=(WHITE,)*3)
+    return out, (float(mx), float(my)), resp, True
+
+
 def colour_fit(img, ref, tol=25.):
     """Per-channel (gain, offset) that bring a variant's colours onto the
     base, fitted on pixels that did not change (image models drift); None
@@ -364,16 +386,102 @@ def faint_crease(v, blank, region, rgb, a, lo=18):
     return np.where(take[..., None], crgb, rgb), np.maximum(a, fa)
 
 
-def tidy(a, reach=.6, min_area=12, hair=None):
+MOUTH_TURN_MIN = 1.5   # degrees: a drawn mouth this far off the face's tilt is turned to it
+
+
+def face_tilt(feats):
+    """The face's tilt in degrees (image y down: negative when the right
+    eye is higher), from the line through the eyes; 0 without both eyes."""
+    if 'eye_L' not in feats or 'eye_R' not in feats:
+        return 0.
+    (xl, yl), (xr, yr) = feats['eye_L']['c'], feats['eye_R']['c']
+    if xl > xr:
+        (xl, yl), (xr, yr) = (xr, yr), (xl, yl)
+    return float(np.degrees(np.arctan2(yr-yl, xr-xl)))
+
+
+MOUTH_ROUND = .07     # mirror overlap varying less than this over +-30 degrees: round, no axis to turn
+
+
+def mirror_axis(m):
+    """The line through a shape's centre it is most mirror-symmetric about:
+    (degrees from vertical, + its lower end to the right; how much the
+    overlap varies over +-30 degrees: under MOUTH_ROUND the shape is round).
+    The pixels are reflected as points and both sides splatted and softened
+    alike: an image turned by 0 is not resampled and would match best."""
+    ys, xs = np.nonzero(m)
+    cx, cy = xs.mean(), ys.mean()
+    S = 2*int(max(np.ptp(xs), np.ptp(ys)))+20
+    ox, oy = cx-S/2, cy-S/2
+
+    def splat(px, py):
+        img = np.zeros((S+2, S+2), np.float32)
+        x0, y0 = np.floor(px).astype(int), np.floor(py).astype(int)
+        fx, fy = px-x0, py-y0
+        for dx, dy, wt in ((0, 0, (1-fx)*(1-fy)), (1, 0, fx*(1-fy)), (0, 1, (1-fx)*fy), (1, 1, fx*fy)):
+            np.add.at(img, (y0+dy, x0+dx), wt)
+        return cv2.GaussianBlur(img, (0, 0), 1.5)
+    base = splat(xs-ox, ys-oy)
+    angles = np.arange(-30, 30.01, .5)
+    match = []
+    for ang in angles:
+        t = np.radians(ang)
+        nx, ny = np.cos(t), -np.sin(t)                     # normal of the axis
+        d = (xs-cx)*nx+(ys-cy)*ny
+        match.append(np.minimum(base, splat(xs-2*d*nx-ox, ys-2*d*ny-oy)).sum()/base.sum())
+    match = np.array(match)
+    return float(angles[match.argmax()]), float(match.max()-match.min())
+
+
+def to_face_tilt(rgb, a, tilt):
+    """A mouth the image model drew off the face's tilt, turned about its
+    centre to it. The model draws the open mouth level on some faces (corn,
+    眼镜: 5 and 3 degrees off) and already tilted with the face on others
+    (毛线帽, 蓝贝雷帽): a line's slant is measured from its ends, any other
+    mouth's from its mirror axis, and only the difference is turned. A round
+    mouth (no clear axis) looks the same turned and is left."""
+    m = a > .5
+    if m.sum() < 20:
+        return rgb, a, 0.
+    ys, xs = np.nonzero(m)
+    w, h = np.ptp(xs)+1, np.ptp(ys)+1
+    if w >= 2.5*h:
+        lo, hi = np.percentile(xs, 2), np.percentile(xs, 98)
+        drawn = float(np.degrees(np.arctan2(ys[xs >= hi].mean()-ys[xs <= lo].mean(),
+                                            xs[xs >= hi].mean()-xs[xs <= lo].mean())))
+    else:
+        axis, spread = mirror_axis(m)
+        if spread < MOUTH_ROUND:
+            return rgb, a, 0.
+        drawn = -axis                    # an axis leaning right below: a line rising to the right
+    turn = tilt-drawn
+    if abs(turn) < MOUTH_TURN_MIN:
+        return rgb, a, 0.
+    M = cv2.getRotationMatrix2D((float(xs.mean()), float(ys.mean())), -turn, 1.)
+    size = a.shape[::-1]
+    rgb = cv2.warpAffine(rgb, M, size, flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
+    a = cv2.warpAffine(a, M, size, flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_CONSTANT, borderValue=0)
+    return rgb, a.astype(np.float32), turn
+
+
+def tidy(a, reach=.6, min_area=12, hair=None, at=None):
     """Drop specks of a matte that lie away from its main piece (redraw
     noise): pieces farther than reach x the main piece's size are cut.
     hair: front hair mask; small loose pieces against it are strand ends
-    the label map called face, and are cut too."""
+    the label map called face, and are cut too. at: (x, y, r), where the
+    part is: the main piece is the largest within r of it (a thin line
+    mouth lost to a bigger redrawn bit of jaw outline by the ear)."""
     solid = a > .25
     parts = components(solid, min_area)
     if not parts:
         return a*0
     main = max(parts, key=lambda c: c.sum())
+    if at is not None:
+        x, y, r = at
+        ys, xs = np.mgrid[:a.shape[0], :a.shape[1]]
+        near = [c for c in parts if (np.hypot(xs[c]-x, ys[c]-y) <= r).any()]
+        if near:
+            main = max(near, key=lambda c: c.sum())
     x0, y0, x1, y1 = _box(main)
     d = cv2.distanceTransform(_u8(~main), cv2.DIST_L2, 5)
     near = cv2.distanceTransform(_u8(~hair), cv2.DIST_L2, 5) if hair is not None else None
@@ -798,8 +906,12 @@ def plan(art, out, pad_top=0, hat='Hat', log=print):
 
     def V(name):
         if name not in cache:
-            img, (dx, dy), _ = align(load(art/f'{name}.png', pad_top, size), B)
-            img, gain = match_colours(img, B) if name not in LABEL_MAPS else (img, '无（色块图）')
+            if name in LABEL_MAPS:
+                img, (dx, dy), _, by_outline = align_label(load(art/f'{name}.png', pad_top, size), B)
+                img, gain = img, '无（色块图）'+('，按轮廓对位' if by_outline else '')
+            else:
+                img, (dx, dy), _ = align(load(art/f'{name}.png', pad_top, size), B)
+                img, gain = match_colours(img, B)
             log(f'  {name}: 对位偏移 {np.hypot(dx, dy):.1f} px，色差校正 {gain}')
             cache[name] = img
         return cache[name]
@@ -949,6 +1061,7 @@ def plan(art, out, pad_top=0, hat='Hat', log=print):
         stack.add(nm, 'head', rgb, a, vis)
 
     mouth = feats['mouth']; mb = mouth['box']
+    tilt = face_tilt(feats)
     mw = max(mb[2]-mb[0], .1*fw)
     mzone = np.zeros(fig.shape, bool)
     top = feats['nose']['box'][3]+4 if 'nose' in feats else mb[1]-.08*fh
@@ -957,7 +1070,7 @@ def plan(art, out, pad_top=0, hat='Hat', log=print):
     for nm in ['Frown', 'Line', 'O', 'Open']:
         if have(MOUTHS[nm]):
             rgb, a = matte(V(MOUTHS[nm]), blank(MOUTHS[nm]), mzone)
-            a = tidy(a, .4)
+            a = tidy(a, .4, at=(mouth['c'][0], mouth['c'][1], .5*mw))
             a = np.maximum(a, (fill_holes(a > .5) & ~(a > .5)).astype(np.float32))
             if nm in ('Open', 'O'):
                 # an open mouth is one solid shape: a tongue as pale as the skin
@@ -976,6 +1089,9 @@ def plan(art, out, pad_top=0, hat='Hat', log=print):
                 inside = erode(hull > 0, 1)
                 rgb = np.where(inside[..., None], V(MOUTHS[nm]), rgb)
                 a = np.where(inside, 1., a*dilate(hull > 0, 1)).astype(np.float32)
+            rgb, a, turn = to_face_tilt(rgb, a, tilt)
+            if turn:
+                log(f'  Mouth_{nm}：和脸的倾斜差 {turn:+.1f}°，转正')
             stack.add(f'Mouth_{nm}', 'head', rgb, a, False)
     rgb, a = matte(v3, v5, dilate(mouth['mask'], 6), hi=25., grow=None)
     stack.add('Mouth_Closed', 'head', rgb, a)

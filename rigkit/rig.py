@@ -36,6 +36,9 @@ SIGNED = [-1., 0., 1.]
 MOUTH_WIDTH = ((.12, .35), (.12, .3))
 MOUTH_CORE = .7    # x the layer's half width: the part that stretches
 MOUTH_EVEN = .5    # share of the widening spread evenly over the mouth
+MOUTH_CLOSED_FADE = .15  # share of the opening by which the open mouth has come in and the drawn closed
+                         # one gone (a key of MOUTH_OPEN_KEYS, the closed one going from the key
+                         # before): a webcam reads a closed mouth as a little open
 # a brow under the front hair shows through it at this share of its opacity
 # (brows.through_bangs; 0: hidden as before)
 THROUGH_BANGS = .4
@@ -165,8 +168,6 @@ class Rig:
                     v = self._segment(L.lock, v, p[lock[k]], k, joint)
         elif lock and lock.get('tip') and p.get(lock['tip'], 0):
             v = self._tip(L.lock, v, p[lock['tip']])
-        if L.role == 'mouth' and p.get('ParamMouthForm', 0):
-            v = self._mouth_form(v, p['ParamMouthForm'])
         v, op = self._own(L, v, p, visible)
         if L.group in ('head', 'neck'):
             v = self._head(L, v, p)
@@ -186,7 +187,9 @@ class Rig:
         if L.group in ('body', 'pose') and L.role != 'dangle':
             pose = int(np.clip(np.floor(self._pose(p)+.5), 0, len(self.pose_layers)))
             selected = self.pose_layers[pose-1] if pose else None
-            op = float(L.name == selected) if L.group == 'pose' else float(pose == 0)
+            # a pose's front piece (its hand above the hair) shows with it
+            own = L.name[:-len('_Front')] if L.name.endswith('_Front') else L.name
+            op = float(own == selected) if L.group == 'pose' else float(pose == 0)
         if L.role.startswith(('eye', 'iris')):
             v, op = self._eye(L, v, p)
         elif L.role == 'brow':
@@ -306,47 +309,63 @@ class Rig:
         tag = L.variant
         if selected:
             op = float(tag == selected)
+        elif tag == 'Closed':
+            # the open mouth (drawn above) comes in over the drawn closed one,
+            # which stays whole until the opening shows, then goes: pressed to
+            # a few px the open mouth alone reads as a dotted line
+            op = 1-float(np.clip((o-.04)/(MOUTH_CLOSED_FADE-.04), 0, 1))
         else:
-            op = (1-min(o/.04, 1)) if tag == 'Closed' else (min(o/.04, 1) if tag == 'Open' else 0.)
+            op = min(o/MOUTH_CLOSED_FADE, 1) if tag == 'Open' else 0.
         if tag == 'Open' and not selected:
-            # the open mouth grows from the closed line: the whole layer (the mouth
-            # alone) is scaled toward it, so the lips land on it as the mouth closes.
-            # Fitted to each column's own lips instead, the steep sides at the
-            # corners shear and the outline fans out into streaks
-            _, _, closed = self.ctx.mouth_contours(v[:, 0])
+            # closes onto the drawn closed line along the face's own up-down,
+            # the whole mouth pressed by one share (rule 73). Onto a level arc
+            # along the screen's vertical, on a tilted face the barely open
+            # mouth lay level and the half open one leaned more than the open
             top, bottom = m['open_band']
-            warped = closed+(v[:, 1]-closed)*o
-            w = np.clip((m['open_half']-np.abs(v[:, 0]-m['open_centre']))/m['open_feather'], 0, 1)
+            u, w = self.ctx.mouth_frame(v)
+            closed = self.ctx.closed_w(u)
+            target = self.ctx.from_mouth_frame(u, closed+(w-closed)*o)
+            wt = np.clip((m['open_half']-np.abs(v[:, 0]-m['open_centre']))/m['open_feather'], 0, 1)
             inside = (v[:, 1] > top) & (v[:, 1] < bottom)
-            v[inside, 1] += (warped-v[:, 1])[inside]*w[inside]
+            v[inside] += (target-v)[inside]*wt[inside, None]
         form = p.get('ParamMouthForm', 0)
+        if form:
+            # corners up or down after the open mouth is pressed toward the
+            # closed line, so both get the same lift there (lifted first, the
+            # pressing took it back off the open mouth: two corners showed)
+            v = self._mouth_form(v, form)
         if form and not selected:
             # the form widens (i, e) or narrows (u, o) the mouth, more the wider
-            # it is open: two parameters give the vowels, as in the official samples
+            # it is open: two parameters give the vowels, as in the official
+            # samples. Along the face's left-right, every mouth layer alike (R
+            # from each layer's own mesh put the drawn closed mouth's corners
+            # and the open one's apart while both show). Widening, part of it
+            # in the flat inside only: stretched evenly the side outlines
+            # thicken and blur. Narrowing evenly: squeezed in the middle, the
+            # top and bottom arcs come to a point
             wide, narrow = m['form'].get('width', MOUTH_WIDTH)
             closed_share, open_share = wide if form > 0 else narrow
             s = 1+form*(closed_share+(open_share-closed_share)*min(o, 1.))
-            cx = m['form']['centre'][0]
-            dx = v[:, 0]-cx
-            # widening, part of it in the flat inside only: stretched evenly the
-            # side outlines thicken and blur. Narrowing evenly: squeezed in the
-            # middle, the top and bottom arcs come to a point
-            R = np.where(dx < 0, -dx.min(), dx.max())+1e-6
+            dx, w = self.ctx.mouth_frame(v)
+            R = float(m['open_half'])
             u = np.abs(dx)/R
             even = MOUTH_EVEN if form > 0 else 1.
-            v[:, 0] += np.sign(dx)*(s-1)*R*(even*u+(1-even)*smooth(u/MOUTH_CORE))
+            dx = dx+np.sign(dx)*(s-1)*R*(even*u+(1-even)*smooth(u/MOUTH_CORE))
+            v = self.ctx.from_mouth_frame(dx, w)
         return v, op
 
     def _mouth_form(self, v, form):
         """Corners up (form 1) or down (-1); the middle of the lips stays."""
         f = self.char['mouth']['form']
-        cx, cy = f['centre']
-        u = np.abs(v[:, 0]-cx)/f['half']
-        corner = np.where(u <= 1, u*u, np.clip(1-(u-1)/.5, 0, 1))
-        near = 1-smooth((np.abs(v[:, 1]-cy)-12)/18)
-        out = v.copy()
-        out[:, 1] -= (f['lift'] if form > 0 else f['drop'])*form*corner*near
-        return out
+        # up and down along the face's own axis; past the drawn closed mouth's
+        # corners the lift stays (falling back to 0 there, an open mouth wider
+        # than the closed one smiled in a wave, its tips dipping again)
+        du, dw = self.ctx.mouth_frame(v)
+        u = np.minimum(np.abs(du)/f['half'], 1)
+        corner = u*u
+        near = 1-smooth((np.abs(dw)-12)/18)
+        dw = dw-(f['lift'] if form > 0 else f['drop'])*form*corner*near
+        return self.ctx.from_mouth_frame(du, dw)
 
     # hair ----------------------------------------------------------------
     def _lock_weight(self, lock, pts, dx):

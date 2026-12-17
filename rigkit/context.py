@@ -151,15 +151,82 @@ class Context:
         bottom = np.array([np.where(drawn[:, x])[0].max() for x in cols])
         smooth1 = lambda a: cv2.GaussianBlur(a.astype(np.float32)[None, :], (0, 0), 1.).ravel()
         self.mouth_edges = (cols.astype(np.float32), smooth1(top), smooth1(bottom))
+        self.mouth_tilt = float(m['tilt']) if 'tilt' in m else self._eye_tilt()
+        self._closed_line()
+
+    def _eye_tilt(self):
+        """The face's tilt in degrees from the line through the irises
+        (image y down: negative when the right eye is higher); 0 without
+        both. mouth.tilt, when set, is used instead."""
+        pts = []
+        for side in 'LR':
+            path = self.char.part(f'Iris_{side}')
+            if not path.exists():
+                return 0.
+            ys, xs = np.nonzero(_alpha(path) > 128)
+            if not len(xs):
+                return 0.
+            pts.append((xs.mean(), ys.mean()))
+        (xl, yl), (xr, yr) = sorted(pts)
+        return float(np.degrees(np.arctan2(yr-yl, xr-xl)))
+
+    # the mouth in the face's own frame (the face's tilt from the eyes, or
+    # mouth.tilt): u along the face's left-right, w along its up-down
+    # (+ down), both from mouth.form.centre
+    def mouth_frame(self, v):
+        m = self.char['mouth']
+        t = np.radians(self.mouth_tilt)
+        c, s = np.cos(t), np.sin(t)
+        d = np.asarray(v, float)-np.asarray(m['form']['centre'], float)
+        return d[:, 0]*c+d[:, 1]*s, -d[:, 0]*s+d[:, 1]*c
+
+    def from_mouth_frame(self, u, w):
+        m = self.char['mouth']
+        t = np.radians(self.mouth_tilt)
+        c, s = np.cos(t), np.sin(t)
+        cx, cy = m['form']['centre']
+        return np.stack([cx+u*c-w*s, cy+u*s+w*c], 1)
+
+    def _closed_line(self):
+        """The drawn closed mouth's line in the face's frame, a curve w(u)
+        fitted to its darkest ink column by column: the open mouth closes
+        onto it, so the barely open mouth lies where the drawn one does.
+        (A level arc in its place, on a face tilted 8 degrees, showed the
+        barely open mouth tilted against the face.)"""
+        path = self.char.part('Mouth_Closed')
+        img = cv2.imread(str(path), -1) if path.exists() else None
+        if img is None or not (img[..., 3] > 76).any():
+            # no drawn closed mouth: a straight line along the face
+            half = float(self.char['mouth']['open_half'])
+            self.closed_fit, self.closed_span = np.zeros(3), (-half, half)
+            return
+        img = img.astype(np.float32)
+        a = img[..., 3]/255
+        ink = a*np.clip(1-img[..., :3].mean(2)/255, 0, 1)**2
+        ys, xs = np.nonzero(a > .3)
+        wt = ink[ys, xs]
+        u, w = self.mouth_frame(np.stack([xs, ys], 1))
+        cols = np.round(u).astype(int)
+        keep = np.unique(cols)
+        tot = np.array([wt[cols == k].sum() for k in keep])
+        mean = np.array([(w*wt)[cols == k].sum() for k in keep])/np.maximum(tot, 1e-6)
+        ok = tot > .1*tot.max()
+        self.closed_fit = np.polyfit(keep[ok], mean[ok], 2, w=np.sqrt(tot[ok]))
+        self.closed_span = (float(keep[ok].min()), float(keep[ok].max()))
+
+    def closed_w(self, u):
+        """w of the drawn closed line at u; past its ends it runs on straight."""
+        u0, u1 = self.closed_span
+        q = np.clip(u, u0, u1)
+        slope = np.polyval(np.polyder(self.closed_fit), q)
+        return np.polyval(self.closed_fit, q)+slope*(u-q)
 
     def mouth_contours(self, x):
-        m = self.char['mouth']
-        u = np.clip((x-m['curve']['centre'])/m['curve']['half'], -.98, .98)
+        """The open mouth's top and bottom edges as drawn, at columns x."""
         cols, up, lo = self.mouth_edges
         upper = np.interp(x, cols, up)
         lower = np.maximum(upper+3, np.interp(x, cols, lo))
-        y0, k = m['closed_line']
-        return upper, lower, y0-k*u*u
+        return upper, lower
 
     # ---------------------------------------------------------------- hair
     def _hair_weights(self):

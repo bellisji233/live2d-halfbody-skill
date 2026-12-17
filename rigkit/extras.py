@@ -41,6 +41,22 @@ KEY_NAMES = {'green': '绿', 'blue': '蓝', 'magenta': '品红'}
 POSES = {'P1-wave': 'Pose_Wave', 'P2-explain': 'Pose_Explain', 'P3-point': 'Pose_Point'}
 BLUSH = 'F1-blush'
 EDITS = [BLUSH, *POSES]
+ARM_BROAD = 5         # px radius: a patch this broad drawn on open page by the arm is arm
+ARM_SKIN = 50         # 0-255 per channel: this near the face's skin colour is skin
+ARM_LIKE = 35         # 0-255: and this near the hand beside it
+ARM_REDRAWN = 40      # 0-255: the edit differs this much from rest where it drew the hand over hair
+ARM_JUMP = 3          # px a step of that growth may jump (a crease line)
+ARM_GROW = 25         # px the hand grows at most under where hair lay at rest
+ARM_RIM = 2           # px of the edit's outline kept round the arm
+ARM_SURROUND = .7     # share of a patch's edge on the arm that makes it arm
+ARM_HOLE = 400        # px: a hole this small inside a raised arm is arm
+ARM_GAP = 4           # px: gaps this thin in a raised arm (under a strand at rest) are filled from the edit
+FRONT = '_Front'      # a gesture's hand and forearm where they cross the hair, drawn above it
+FRONT_REACH = 4       # px round the hair over the body that the front piece covers
+FRONT_MIN = 150       # px: a smaller crossing makes no front piece
+FLUSH_EYE_GAP = 2.    # px below the lower lashes where the flush is gone
+FLUSH_EYE_SPAN = 8    # px each way: the eye's lower edge is its lowest lash tip this near
+FLUSH_EYE_RAMP = .3   # x the eye's height over which it comes back below that
 
 
 def read(folder):
@@ -162,7 +178,8 @@ def edit(path, rest, pad_top):
     return v, float(np.hypot(*shift)), a
 
 
-def pose_layer(v, rest, figure, body, allowed, reach=None, hair_holes=None, hair=None, now=None, keyed=None):
+def pose_layer(v, rest, figure, body, allowed, reach=None, hair_holes=None, hair=None, now=None, keyed=None,
+               skin=None):
     """The body where the edit did not change it, the edit where it did: a
     colour change, or the figure moving over the page (a pale palm is close
     to the page's white). reach: where else the arm may go (over long hair
@@ -225,6 +242,7 @@ def pose_layer(v, rest, figure, body, allowed, reach=None, hair_holes=None, hair
     # redrawing something else (the loose strands round the hair)
     on_body = dilate(body[1] > .5, 3)
     changed &= np.logical_or.reduce([c for c in components(changed, 1) if (c & on_body).any()] or [np.zeros(changed.shape, bool)])
+    page_at_rest = allowed
     if reach is not None:
         wide = fill_holes(keep_large(raw & reach, 3000), 20000) & reach
         _, lab = cv2.connectedComponents(wide.astype(np.uint8))
@@ -247,6 +265,73 @@ def pose_layer(v, rest, figure, body, allowed, reach=None, hair_holes=None, hair
         solid = (fa > .5) & changed & ~hairlike & ~pale
         thick = dilate(cv2.morphologyEx(solid.astype(np.uint8), cv2.MORPH_OPEN, disk(4)) > 0, 4)
         changed &= ~(dilate(hair, 20) & ~thick & (body[1] < .5))
+        if keyed is not None:
+            # on open page (no hair or clothes there at rest) a broad patch the
+            # edit drew, joined to the arm, is arm whatever its colour: a pale
+            # cuff by hair with a light sheen matched the sheen and went full of
+            # holes (蓝贝雷帽: lavender on navy). Strands drawn there are thin
+            # and the page shows between them
+            # (only what is not arm already: a hair lock lying against the sleeve
+            # is broad with it, not alone)
+            loose = (fa > .5) & ~pale & page_at_rest & (body[1] < .5) & ~changed
+            broad = cv2.morphologyEx(loose.astype(np.uint8), cv2.MORPH_OPEN, disk(ARM_BROAD)) > 0
+            near = dilate(changed, 2)
+            for c in components(broad, 30):
+                if (c & near).any():
+                    changed |= c
+            # a patch the edit drew that the arm closes in on nearly all sides
+            # (cut free of 1 px links) is arm too, though a strand lay across it
+            # at rest (蓝贝雷帽: a triangle of cuff under a strand's path)
+            loose = (fa > .5) & ~pale & (body[1] < .5) & ~changed
+            cut = cv2.morphologyEx(loose.astype(np.uint8), cv2.MORPH_OPEN, disk(1)) > 0
+            for c in components(cut, 30):
+                if changed[dilate(c, 2) & ~c].mean() > ARM_SURROUND:
+                    hemmed = dilate(c, 1) & loose
+                    changed |= hemmed
+                    allowed = allowed | dilate(hemmed, 2)
+            if skin is not None:
+                # the hand where hair or the hat lay at rest, grown from the arm
+                # through skin-coloured pixels like the hand beside them: a thumb
+                # tip where the ribbon hung was cut off flat (蓝贝雷帽). Hair
+                # beside a dark sleeve is as near its colour, so skin only
+                # (and only where the edit drew it over something else: a neck
+                # the same skin at rest is not the hand; corn-绿底手势)
+                cand = ((fa > .5) & ~pale & ~changed & (body[1] < .5) & (np.abs(v-skin).max(2) < ARM_SKIN)
+                        & (np.abs(v-rest).max(2) > ARM_REDRAWN))
+                grown = changed.copy()
+                for _ in range(ARM_GROW):
+                    g = grown.astype(np.float32)
+                    # (a step may jump a shading line across the thumb: the gap
+                    # fill below closes it)
+                    k = 2*ARM_JUMP+3
+                    n = cv2.blur(g, (k, k))
+                    mean = cv2.blur(v*g[..., None], (k, k))/np.maximum(n, 1e-3)[..., None]
+                    ok = dilate(grown, ARM_JUMP) & cand & ~grown & (n > 0) & (np.abs(v-mean).max(2) < ARM_LIKE)
+                    if not ok.any():
+                        break
+                    grown |= ok
+                add = cv2.morphologyEx((grown & ~changed).astype(np.uint8), cv2.MORPH_OPEN, disk(2)) > 0
+                changed |= add
+                allowed = allowed | dilate(add, 2)
+            # the arm is whole where thin hair lay over it at rest (a strand
+            # across a raised finger): the hair sways and turns off it and its
+            # wisps are see-through, so the page showed through hair-shaped gaps
+            # (蓝贝雷帽). Only what the edit drew there not in the hair's colour:
+            # a strand the edit drew again between two changes stays hair
+            shut = cv2.morphologyEx(changed.astype(np.uint8), cv2.MORPH_CLOSE, disk(ARM_GAP)) > 0
+            # (a gap the arm closes all round is arm in any colour: the cuff's
+            # lavender is as near the hair's sheen as a strand is)
+            enclosed = fill_holes(changed, ARM_HOLE) & ~changed
+            bridged = ((shut & ~hairlike) | enclosed) & ~changed & (fa > .5) & ~pale & (body[1] < .5)
+            changed |= bridged
+            allowed = allowed | dilate(bridged, 2)
+            # the arm's outline, where a strand crossed it at rest (蓝贝雷帽: the
+            # knuckle's edge went soft, notched once the strand swung off)
+            # (not the hair or ribbon the edit drew against it, in the colour it
+            # had there at rest)
+            rim = dilate(changed, ARM_RIM) & ~changed & (fa > .5) & ~pale & (body[1] < .5) & ~hairlike
+            changed |= rim
+            allowed = allowed | rim
     w = cv2.GaussianBlur(dilate(changed, 4).astype(np.float32), (0, 0), 2)*allowed
     fv = np.clip((v-(1-fa)[..., None]*WHITE)/np.maximum(fa, .05)[..., None], 0, 255)
     fv = nearest_fill(fv, fa > .98, (fa > 0) & (fa < .5))           # a faint edge takes the colour just inside
@@ -257,11 +342,27 @@ def pose_layer(v, rest, figure, body, allowed, reach=None, hair_holes=None, hair
     return rgb, A.astype(np.float32), changed
 
 
-def flush_layers(v, rest, face, face_shows, centre_x):
+def pose_front(a, changed, hair_above, body_rest):
+    """The part of a gesture in front of the hair: its alpha, or None. The
+    model draws the side locks, bangs and hat above the body and its poses,
+    so a hand raised beside the head had the strands hanging there across
+    it (蓝贝雷帽). Where the edit redrew the arm over that hair, and no
+    clothes lay there at rest (the hair stays over the shoulder), a copy of
+    the pose goes above the hair."""
+    m = changed & dilate(hair_above > .02, FRONT_REACH) & (body_rest < .5) & (a > .02)
+    m = keep_large(m, FRONT_MIN)
+    if not m.any():
+        return None
+    w = np.clip(cv2.GaussianBlur(dilate(m, 2).astype(np.float32), (0, 0), 1.), 0, 1)
+    return (a*w).astype(np.float32)
+
+
+def flush_layers(v, rest, face, face_shows, centre_x, eyes=None):
     """A flat deep-blush colour over each cheek, its opacity an elliptical
     falloff fitted to how much pinker the edit is where the cheek shows: soft
-    all round, and it carries on under the hair and the lower lashes instead
-    of stopping at their edge."""
+    all round, and it carries on under the hair instead of stopping at its
+    edge. eyes: the open eyes' mask; the flush fades out toward them (drawn
+    up to the lower lashes, it reddened the rim of the eye: 蓝贝雷帽)."""
     d = v-rest
     m = keep_large((cv2.GaussianBlur(np.abs(d).max(2), (0, 0), 2) > 10) & face_shows, 300)
     if not m.any():
@@ -272,7 +373,7 @@ def flush_layers(v, rest, face, face_shows, centre_x):
     solved = np.clip((d*(C-rest)).sum(2)/np.maximum(den, 400.), 0, 1)*dilate(m, 6)*face_shows
     H, W = solved.shape
     ys, xs = np.mgrid[:H, :W].astype(np.float32)
-    out = {}
+    out, fits = {}, {}
     for side, half in (('L', xs < centre_x), ('R', xs >= centre_x)):
         w = solved*half
         if w.sum() < 50:
@@ -284,7 +385,32 @@ def flush_layers(v, rest, face, face_shows, centre_x):
         g = np.exp(-.5*(inv[0, 0]*dx*dx+2*inv[0, 1]*dx*dy+inv[1, 1]*dy*dy))
         seen = face_shows & half
         peak = (solved*g)[seen].sum()/max((g*g)[seen].sum(), 1e-6)
-        a = np.clip(peak*g, 0, 1)*face
+        fits[side] = (g, peak)
+    # a blush is as deep on both cheeks: one measured fainter where the art
+    # already had pink hatching there (蓝贝雷帽 0.74 and 1.0) takes the other's
+    top = max((p for _, p in fits.values()), default=0)
+    for side, half in (('L', xs < centre_x), ('R', xs >= centre_x)):
+        if side not in fits:
+            continue
+        g, _ = fits[side]
+        a = np.clip(top*g, 0, 1)*face
+        if eyes is not None and (eyes & half).any():
+            ys_e = np.nonzero((eyes & half).any(1))[0]
+            d = cv2.distanceTransform((~eyes).astype(np.uint8), cv2.DIST_L2, 5)
+            ramp = FLUSH_EYE_RAMP*(ys_e.max()-ys_e.min()+1)
+            t = np.clip((d-FLUSH_EYE_GAP)/ramp, 0, 1)
+            a = a*t*t*(3-2*t)
+            # nor above the eye's lower edge, carried on flat past its corners:
+            # beside the inner corner it rose up the nose toward the brow (蓝贝雷帽)
+            e = eyes & half
+            cols = np.nonzero(e.any(0))[0]
+            low = np.full(W, np.nan, np.float32)
+            low[cols] = H-1-np.argmax(e[::-1, cols], 0)
+            low = np.interp(np.arange(W), cols, low[cols]).astype(np.float32)
+            # the lowest lash tips nearby, not each one (a notch per lash)
+            low = cv2.dilate(low[None, :], np.ones((1, 2*FLUSH_EYE_SPAN+1), np.uint8))[0]
+            t = np.clip((ys-low[None, :]-FLUSH_EYE_GAP)/ramp, 0, 1)
+            a = a*t*t*(3-2*t)
         out[f'Cheek_Flush_{side}'] = (np.broadcast_to(C, v.shape).astype(np.float32), np.where(a < .02, 0., a).astype(np.float32))
     return out, C
 
@@ -360,6 +486,7 @@ def run(art, folder, log=print):
     shut = cv2.morphologyEx((below > .5).astype(np.uint8), cv2.MORPH_CLOSE, disk(7)) > 0
     hair_holes = (fill_holes(shut, 20000) & (below < .1) & (figure < .5), below > .5)
     hair = over([n for n in base if n.startswith(('Hair_', 'Hat'))], L)[1] > .5
+    _, hair_above = over([n for n in base[last+1:] if n.startswith(('Hair_', 'Hat'))], L)
     made, checks = [], []
     for edit_name, layer in POSES.items():
         if not (art/f'{edit_name}.png').exists():
@@ -375,20 +502,34 @@ def run(art, folder, log=print):
             filled = changed_since & (old.min(2) > 240) & (np.ptp(old, 2) < 8) & (figure > .5)
             v = np.where((filled & (np.abs(v-old).max(2) < 25))[..., None], rest, v)
             now = (rest, dilate(filled, 8))
-        rgb, a, changed = pose_layer(v, ref, figure, body_flat, allowed, reach, hair_holes, hair, now, keyed)
+        skin = (np.median(L['Face_Skin'][0][L['Face_Skin'][1] > .98], 0) if 'Face_Skin' in L else None)
+        rgb, a, changed = pose_layer(v, ref, figure, body_flat, allowed, reach, hair_holes, hair, now, keyed, skin)
         save(folder, doc, layer, 'pose', rgb, a, after=body+[p for p in POSES.values()])
         L[layer] = (rgb, a)
-        model, _ = over(base[:first]+[layer]+base[last+1:], L)
-        checks.append((edit_name, v, model))
         made.append(layer)
         log(f'  {layer}：对位 {drift:.1f} px，重画 {changed.mean()*100:.1f}% 画面')
+        front = pose_front(a, changed, hair_above, body_flat[1])
+        shown = base[:first]+[layer]+base[last+1:]
+        if front is not None:
+            save(folder, doc, layer+FRONT, 'pose', rgb, front, after=[l['name'] for l in doc['layers']])
+            L[layer+FRONT] = (rgb, front)
+            shown.append(layer+FRONT)
+            made.append(layer+FRONT)
+            log(f'  {layer+FRONT}：手臂在头发前面的 {int((front > .5).sum())} px，画在头发上面')
+        elif any(l['name'] == layer+FRONT for l in doc['layers']):
+            doc['layers'] = [l for l in doc['layers'] if l['name'] != layer+FRONT]
+            (folder/'parts'/f'{layer+FRONT}.png').unlink(missing_ok=True)
+        model, _ = over(shown, L)
+        checks.append((edit_name, v, model))
     if (art/f'{BLUSH}.png').exists() and 'Face_Skin' in L:
         v, drift, _ = edit(art/f'{BLUSH}.png', rest, pad_top)
         i = base.index('Face_Skin')
         _, on_face = over(base[i+1:], L)
         face_shows = erode((L['Face_Skin'][1] > .5) & (on_face < .02), 2)
         cx = _centre_x(L, ['Nose', 'Mouth_Closed', 'Face_Skin'])
-        res = flush_layers(v, ref, L['Face_Skin'][1], face_shows, cx)
+        eye_parts = [n for n in L if n.startswith(('Eye_White_', 'Eye_Open_', 'Eye_Lower_'))]
+        eyes = np.logical_or.reduce([L[n][1] > .3 for n in eye_parts]) if eye_parts else None
+        res = flush_layers(v, ref, L['Face_Skin'][1], face_shows, cx, eyes)
         if res is None:
             log(f'  {BLUSH}：脸上没有找到变化，没有生成脸红层')
         else:

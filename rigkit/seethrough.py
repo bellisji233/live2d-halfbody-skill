@@ -54,7 +54,7 @@ import cv2
 from PIL import Image
 
 from .split import (Stack, load, components, _u8, dilate, erode, keep_large, fill_holes, rest_image, sheet, crease_arc,
-                    figure_alpha, lum, align, colour_fit, apply_colour_fit, twin_tails, PALETTE)
+                    figure_alpha, lum, align, align_label, colour_fit, apply_colour_fit, twin_tails, PALETTE)
 
 ST_PARTS = {                      # our layer -> See-through layers, bottom first
     'Hair_Back': ['back hair'],
@@ -77,6 +77,12 @@ HEAD_TAGS = ['headwear', 'face', 'irides', 'eyebrow', 'eyewhite', 'eyelash', 'ey
 SPILL, SPILL_AREA = 8, 200    # px beyond our part (or what hides it) that See-through may run on; least area cut
 MISS, MISS_WIDTH, MISS_AREA = 60, 8, 300   # off from the art by this much, this wide (px radius) and large: ours
 SLEEVE_MARGIN = 5             # topwear back on top of a sleeve when it is closer to the art by this much (0-255)
+SLEEVE_PATCH_BLUR = 4.         # px: the topwear-or-sleeve match is judged over patches this soft
+SLEEVE_PATCH_MIN = 300        # px: ... and a patch this big decides on its own
+LOWER_RIM_INSET = .1          # x the eye white's width: lash ink this far in from its corners and below its middle is the lower rim
+LOWER_SEAT = 1                # px the lower lash line overlaps the eye white's lower edge once seated on it
+LOWER_SEAT_MAX = 6            # px the lower lash is moved down at most
+FRAME_NEAR = 4                # px: in the nose and mouth, what is this near the glasses, off the feature itself, is frame
 
 
 def st_layer(folder, name, size, pad_top):
@@ -143,10 +149,23 @@ def sleeves_under(S, B, hidden, log=print):
                 back |= dilate(c, 3)
                 log(f'  Body：{h} 和 topwear 重叠的 {int(c.sum())} px 改成 topwear 在上'
                     f'（和原画差 {off_top:.0f}，袖子在上时 {off_sleeve:.0f}）')
+                continue
+            # one overlap can hold both: crossed arms lay the sleeve over the
+            # jacket front while the collar's point lies over the sleeve
+            # (蓝贝雷帽). Where the topwear alone matches the art over a patch,
+            # it goes on top there
+            seen_f = cv2.GaussianBlur(seen.astype(np.float32), (0, 0), SLEEVE_PATCH_BLUR)+1e-6
+            local = lambda x: cv2.GaussianBlur(np.where(seen, np.abs(x-B).max(2), 0).astype(np.float32),
+                                               (0, 0), SLEEVE_PATCH_BLUR)/seen_f
+            d_top, d_sleeve = local(top[0]), local(S[h][0])
+            for q in components(seen & (d_top+SLEEVE_MARGIN < d_sleeve), SLEEVE_PATCH_MIN):
+                back |= dilate(q, 3)
+                log(f'  Body：{h} 和 topwear 重叠处有 {int(q.sum())} px 改成 topwear 在上'
+                    f'（和原画差 {d_top[q].mean():.0f}，袖子在上时 {d_sleeve[q].mean():.0f}）')
     return back if back.any() else None
 
 
-def st_shapes(S, R, H, W, over_locks=None, parts=ST_PARTS, topwear_back=None):
+def st_shapes(S, R, H, W, over_locks=None, parts=ST_PARTS, topwear_back=None, log=print):
     """Our layers cut from See-through's: the big parts, the front hair split into
     our locks, and the eyes and brows (shape and See-through's colour).
     over_locks: what our split draws above all the locks (the hat).
@@ -229,6 +248,24 @@ def st_shapes(S, R, H, W, over_locks=None, parts=ST_PARTS, topwear_back=None):
                 a = a*(1-dilate(np.isin(comp, stray), 2))
                 low = [k for k in low if k not in stray]
             hard = np.where(np.isin(comp, low), parts.index(f'Eye_Lower_{side}')+1, hard)
+        if f'Eye_Lower_{side}' in parts and white.any():
+            # the lower rim, drawn joined to the lash at the outer corner, is
+            # the lower lid: left in the lash it rose across the iris as the
+            # eye closed, the eye white and iris showing below it (蓝贝雷帽).
+            # Ink below the middle of the eye white, between its corners, goes
+            # with the lower lid; the lash's tail past the corner stays
+            wy, wx = np.nonzero(white)
+            top = np.full(W, np.inf); bot = np.full(W, -np.inf)
+            np.minimum.at(top, wx, wy); np.maximum.at(bot, wx, wy)
+            inset = LOWER_RIM_INSET*(wx.max()-wx.min())
+            iy, ix = np.nonzero(ink)
+            rim = (ix >= wx.min()+inset) & (ix <= wx.max()-inset)
+            mid = np.full(W, np.inf)                     # columns without eye white take none
+            has = np.isfinite(top)
+            mid[has] = (top[has]+bot[has])/2
+            rim &= iy > mid[ix]
+            hard = hard.copy()
+            hard[iy[rim], ix[rim]] = parts.index(f'Eye_Lower_{side}')+1
         # every pixel of the lash layer (its soft fringe too) goes with the nearest ink
         seed = np.where(ink, hard, 0)
         _, idx = cv2.distanceTransformWithLabels((seed == 0).astype(np.uint8), cv2.DIST_L2, 5,
@@ -239,12 +276,50 @@ def st_shapes(S, R, H, W, over_locks=None, parts=ST_PARTS, topwear_back=None):
             own = (owner == i+1).astype(np.float32)
             own = np.maximum(cv2.GaussianBlur(own, (0, 0), .6), own)
             fshapes[p] = (rgb, (a*own).astype(np.float32))
+        if f'Eye_Lower_{side}' in fshapes and white.any():
+            fshapes[f'Eye_Lower_{side}'], moved = seat_lower(*fshapes[f'Eye_Lower_{side}'], white)
+            if moved:
+                log(f'  Eye_Lower_{side}：下睫毛贴到眼白下沿，最多下移 {moved:.1f} px')
         # the lash stays as See-through draws it, a double-eyelid line drawn
         # close over it included: cut out of it by how pale each pixel is (to the
         # crease, or away where the art has bare skin), every cut showed, as a
         # jagged upper edge, a pale seam or a band cut off. Before it would lie
         # over the closed eye, the drawn closed eye takes over (eyes.closed_swap)
     return shapes, fshapes
+
+
+def seat_lower(rgb, a, white):
+    """The lower lash moved down, column by column, onto the eye white's
+    lower edge where the white runs on below its line: the art draws the
+    lash a few px above the eye's outline at one end (蓝贝雷帽: 2-4 px over
+    18 columns), and with the iris moved off, a strip of white and outline
+    showed under the lash. The line is the ink joined to the lash's top in
+    each column (the lashes hanging from it not counted); the move is
+    smoothed along the lash. Returns the moved layer and the largest move."""
+    ink = a > .3
+    cols = np.nonzero(ink.any(0) & white.any(0))[0]
+    if len(cols) < 3:
+        return (rgb, a), 0.
+    need = np.zeros(a.shape[1], np.float32)
+    for x in cols:
+        ys = np.nonzero(ink[:, x])[0]
+        line = ys[0]
+        for y in ys[1:]:
+            if y != line+1:
+                break
+            line = y
+        need[x] = np.clip(np.nonzero(white[:, x])[0].max()-line-LOWER_SEAT, 0, LOWER_SEAT_MAX)
+    # a hanging lash makes its column's line look lower: the neighbours decide
+    need = cv2.dilate(need[None], np.ones((1, 5), np.float32)).ravel()
+    need = cv2.GaussianBlur(need[None], (0, 0), 2.).ravel()
+    if need.max() < .5:
+        return (rgb, a), 0.
+    H, W = a.shape
+    mx = np.tile(np.arange(W, dtype=np.float32), (H, 1))
+    my = (np.arange(H, dtype=np.float32)[:, None]-need[None, :]).astype(np.float32)
+    rgb = cv2.remap(np.ascontiguousarray(rgb, np.float32), mx, my, cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
+    a = cv2.remap(np.ascontiguousarray(a, np.float32), mx, my, cv2.INTER_LINEAR, borderMode=cv2.BORDER_CONSTANT, borderValue=0)
+    return (rgb, a), float(need.max())
 
 
 def fill_colour(colour, a, covers, src, take, ref):
@@ -466,7 +541,7 @@ def plan_as_drawn(art, base_layers, out, pad_top=0, log=print, ears=True):
         if l['visible'] and l['name'] in R:
             above = R[l['name']][1]+(1-R[l['name']][1])*above
     back = sleeves_under(S, B, above > .9, log)
-    shapes, fshapes = st_shapes(S, R, H, W, np.maximum.reduce(hat) if hat else None, parts, back)
+    shapes, fshapes = st_shapes(S, R, H, W, np.maximum.reduce(hat) if hat else None, parts, back, log=log)
     shapes.update({n: shape for _, n, shape in extra})
     # the closed mouth and the nose are ours, as drawn in the art: See-through
     # draws them thinner and lopsided, with a faint haze over the whole canvas
@@ -681,17 +756,31 @@ def plan_as_drawn(art, base_layers, out, pad_top=0, log=print, ears=True):
         # skin there is filled from around (hidden at rest either way)
         on = dilate(shapes['Glasses'][1] > .1, 2)
         cut = 1-np.clip(cv2.GaussianBlur(on.astype(np.float32), (0, 0), 1.), 0, 1)
+        along = dilate(shapes['Glasses'][1] > .1, FRAME_NEAR)
+        dropped = 0
         for n in order:
             if n.startswith(('Eye_', 'Iris_', 'Brow_', 'Nose', 'Mouth_')):
-                if n in shapes:
-                    shapes[n] = (shapes[n][0], (shapes[n][1]*cut).astype(np.float32))
-                else:
-                    R[n] = (R[n][0], (R[n][1]*cut).astype(np.float32))
+                src = shapes if n in shapes else R
+                a = src[n][1]*cut
+                if n.startswith(('Nose', 'Mouth_')) and (a > .5).any():
+                    # bits of frame our split put in the nose or mouth, drawn a
+                    # pixel or two off the glasses, are only shaved by the cut:
+                    # they showed as a dashed arc by the nose when the head
+                    # turned (蓝贝雷帽). Near the frame only the feature's own
+                    # body stays (faint pixels join the bits to it, so a piece
+                    # by piece rule kept them)
+                    n_c, comp, st, _ = cv2.connectedComponentsWithStats((a > .5).astype(np.uint8), connectivity=8)
+                    body = dilate(comp == 1+int(np.argmax(st[1:, cv2.CC_STAT_AREA])), 2)
+                    bits = along & ~body & (a > 0)
+                    dropped += int((bits & (a > .1)).sum())
+                    a = a*~bits
+                src[n] = (src[n][0], a.astype(np.float32))
         if 'Face_Skin' in shapes:
             m = _u8(dilate(on, 1) & (shapes['Face_Skin'][1] > .5))
             colour['Face_Skin'] = cv2.inpaint(np.clip(colour['Face_Skin'], 0, 255).astype(np.uint8), m, 5,
                                               cv2.INPAINT_TELEA).astype(np.float32)
-        log(f'  Glasses：五官和脸皮上的镜框线去掉，{int(on.sum())} px')
+        log(f'  Glasses：五官和脸皮上的镜框线去掉，{int(on.sum())} px'
+            +(f'；鼻子和嘴里贴着镜框的碎块 {dropped} px' if dropped else ''))
 
     cut_out = np.zeros((H, W), bool)                    # taken out on purpose: not a gap to fill
     if 'Hair_Back' in shapes and 'Body' in shapes:
@@ -767,7 +856,7 @@ def plan_as_drawn(art, base_layers, out, pad_top=0, log=print, ears=True):
             log(f'  Face_Skin：脸上被皮肤围住的小洞补上，{int(hole.sum())} px')
 
     s1 = art/'S1-segment.png'
-    s1 = align(load(s1, pad_top), B)[0] if s1.exists() and 'Hair_Back' in shapes else None
+    s1 = align_label(load(s1, pad_top), B)[0] if s1.exists() and 'Hair_Back' in shapes else None
     tails = twin_tails(s1) if s1 is not None else []
     if tails:
         # twin tails swing from their hair ties, each on its own. See-through has
