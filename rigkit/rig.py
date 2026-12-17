@@ -39,6 +39,20 @@ MOUTH_EVEN = .5    # share of the widening spread evenly over the mouth
 MOUTH_CLOSED_FADE = .15  # share of the opening by which the open mouth has come in and the drawn closed
                          # one gone (a key of MOUTH_OPEN_KEYS, the closed one going from the key
                          # before): a webcam reads a closed mouth as a little open
+# u, o: past form -MOUTH_ROUND_FROM the narrowed open mouth also rounds, in
+# the same mesh (rule 147): the top lip arches, the corners come to half
+# height. Fully round at form -1 and an opening of MOUTH_ROUND_BY; a barely
+# open round mouth keeps MOUTH_ROUND_HEIGHT of the drawn mouth's height (a
+# small round u, not a slit); width:height MOUTH_ROUND_ASPECT, barely to
+# fully open, at most MOUTH_ROUND_WIDTH of the drawn width (narrowed as
+# plainly, a mouth drawn round stood tall and thin); outline a superellipse
+MOUTH_FORM_KEYS = [-1., -.5, 0., 1.]
+MOUTH_ROUND_FROM = .25
+MOUTH_ROUND_BY = .1
+MOUTH_ROUND_HEIGHT = .35
+MOUTH_ROUND_ASPECT = (1.3, 1.)
+MOUTH_ROUND_WIDTH = .8
+MOUTH_ROUND_N = 2.2
 # a brow under the front hair shows through it at this share of its opacity
 # (brows.through_bangs; 0: hidden as before)
 THROUGH_BANGS = .4
@@ -88,7 +102,7 @@ class Rig:
         P += [('ParamBodyAngleX', [-10., 0., 10.], 0.), ('ParamBodyAngleY', [-10., 0., 10.], 0.)]
         P += [(lk['tip'], SIGNED, 0.) for lk in self.locks.values() if lk.get('tip')]
         P += [(lk['mid'], SIGNED, 0.) for lk in self.locks.values() if lk.get('mid')]
-        P.append(('ParamMouthForm', SIGNED, 0.))
+        P.append(('ParamMouthForm', MOUTH_FORM_KEYS if self.char['mouth'].get('round', True) else SIGNED, 0.))
         if c.get('cheek'):
             P.append((c['cheek']['param'], [0., 1.], 0.))
         P += [(d['param'], SIGNED, 0.) for d in c.get('dangles', {}).values()]
@@ -304,6 +318,12 @@ class Rig:
         # as slightly open, and a barely open mouth reads as a crooked one
         start = m.get('open_from', 0.)
         o = max(0., p.get('ParamMouthOpenY', 0)-start)/(1-start)
+        # mouth.open_max: fully open the mouth opens this share of the drawn
+        # one; up to the opening's last key but one it opens as before (a
+        # webcam reads ordinary talk as wide open half the time)
+        knee = MOUTH_OPEN_KEYS[-2]
+        if o > knee:
+            o = knee+(o-knee)*(m.get('open_max', 1.)-knee)/(1-knee)
         variant = p.get('ParamMouthVariant', 0)
         selected = {int(k): s for k, s in m['variants'].items()}.get(int(round(variant)))
         tag = L.variant
@@ -316,6 +336,18 @@ class Rig:
             op = 1-float(np.clip((o-.04)/(MOUTH_CLOSED_FADE-.04), 0, 1))
         else:
             op = min(o/MOUTH_CLOSED_FADE, 1) if tag == 'Open' else 0.
+        form = p.get('ParamMouthForm', 0)
+        rest = v.copy()
+        v = self._mouth_shape(tag, v, o, form, selected)
+        if (tag in ('Open', 'Closed') and not selected and form < -MOUTH_ROUND_FROM
+                and m.get('round', True)):
+            v = self._round(rest, v, o, form, tag == 'Closed')
+        return v, op
+
+    def _mouth_shape(self, tag, v, o, form, selected):
+        """The mouth pressed toward the drawn closed line by the opening o,
+        its corners up or down and narrowed or widened by the form."""
+        m = self.char['mouth']
         if tag == 'Open' and not selected:
             # closes onto the drawn closed line along the face's own up-down,
             # the whole mouth pressed by one share (rule 73). Onto a level arc
@@ -328,7 +360,6 @@ class Rig:
             wt = np.clip((m['open_half']-np.abs(v[:, 0]-m['open_centre']))/m['open_feather'], 0, 1)
             inside = (v[:, 1] > top) & (v[:, 1] < bottom)
             v[inside] += (target-v)[inside]*wt[inside, None]
-        form = p.get('ParamMouthForm', 0)
         if form:
             # corners up or down after the open mouth is pressed toward the
             # closed line, so both get the same lift there (lifted first, the
@@ -350,9 +381,59 @@ class Rig:
             R = float(m['open_half'])
             u = np.abs(dx)/R
             even = MOUTH_EVEN if form > 0 else 1.
-            dx = dx+np.sign(dx)*(s-1)*R*(even*u+(1-even)*smooth(u/MOUTH_CORE))
+            widen = lambda x, s: x+np.sign(x)*(s-1)*R*(even*np.abs(x)/R+(1-even)*smooth(np.abs(x)/R/MOUTH_CORE))
+            dx = widen(dx, s)
+            if tag == 'Open' and form > 0:
+                # never wider than the widest smile (the drawn closed mouth
+                # at form +1), or than drawn if drawn wider (rule 149): the
+                # open mouth widened past the smiling lips looked too big
+                keys = self.ctx.mouth_profile[0]
+                c0, c1 = self.ctx.closed_extent
+                most = max(float(np.diff(widen(np.array([c0, c1]), 1+closed_share))[0]), float(keys[-1]-keys[0]))
+                now = float(np.diff(widen(np.array([keys[0], keys[-1]]), s))[0])
+                if now > most:
+                    dx = dx*most/now
             v = self.ctx.from_mouth_frame(dx, w)
-        return v, op
+        return v
+
+    def _round(self, rest, v, o, form, closed=False):
+        """u, o: the narrowed open mouth v rounds (rule 147). Its drawn top
+        and bottom edges go through the same pressing and narrowing; the
+        rounded outline is laid over them, and each point moves with the
+        edges by where it lies between them as drawn (rest). The drawn
+        closed line (closed) narrows with it: going while the rounded mouth
+        comes in, wider it showed past both its ends."""
+        ctx = self.ctx
+        keys, top0, bottom0 = ctx.mouth_profile
+        centre0, half0 = (keys[0]+keys[-1])/2, (keys[-1]-keys[0])/2
+        X = np.linspace(-1, 1, 41)
+        ue = centre0+X*half0
+        edges = ctx.from_mouth_frame(np.r_[ue, ue], np.r_[np.interp(ue, keys, top0), np.interp(ue, keys, bottom0)])
+        eu, ew = ctx.mouth_frame(self._mouth_shape('Open', edges, o, form, None))
+        across, top, bottom = (eu[:41]+eu[41:])/2, ew[:41], ew[41:]
+        mid = (top+bottom)/2
+        height = float(np.interp(centre0, keys, bottom0)-np.interp(centre0, keys, top0))
+        k = smooth(o/MOUTH_ROUND_BY)
+        b = max(o*height/2, MOUTH_ROUND_HEIGHT*height/2*k)
+        lo, hi = MOUTH_ROUND_ASPECT
+        half = (across[-1]-across[0])/2
+        a = half+(min(b*(lo+(hi-lo)*min(o, 1.)), MOUTH_ROUND_WIDTH*half0)-half)*k
+        # barely open it keeps the closed line's bend, opening it straightens
+        spine = mid[20]+(mid-mid[20])*(1-k)
+        e = (1-np.abs(X)**MOUTH_ROUND_N)**(1/MOUTH_ROUND_N)
+        u0, w0 = ctx.mouth_frame(rest)
+        x = np.clip((u0-centre0)/half0, -1, 1)
+        t0, b0 = np.interp(u0, keys, top0), np.interp(u0, keys, bottom0)
+        lam = np.clip((w0-t0)/np.maximum(b0-t0, 2), 0, 1)
+        d_top = np.interp(x, X, spine-b*e-top)
+        d_bottom = np.interp(x, X, spine+b*e-bottom)
+        d_across = np.interp(x, X, (across[0]+across[-1])/2+X*a-across)
+        r = smooth((-form-MOUTH_ROUND_FROM)/(1-MOUTH_ROUND_FROM))
+        u, w = ctx.mouth_frame(v)
+        if closed:
+            c = (across[0]+across[-1])/2
+            return ctx.from_mouth_frame(c+(u-c)*(1+r*(a/half-1)), w)
+        return ctx.from_mouth_frame(u+r*d_across, w+r*(d_top+(d_bottom-d_top)*lam))
 
     def _mouth_form(self, v, form):
         """Corners up (form 1) or down (-1); the middle of the lips stays."""

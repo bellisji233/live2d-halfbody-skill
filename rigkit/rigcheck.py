@@ -1,5 +1,5 @@
 """Does the built model move as the rig says? The runtime (moc3) and the rig
-itself, rasterised from the prepared meshes, on eighteen poses: turns, the
+itself, rasterised from the prepared meshes, on nineteen poses: turns, the
 cheeks swung, the eyes half shut, shut and smiling, and the mouth opening
 in its forms (at the opening's keys, where the model holds the rig exactly).
 
@@ -91,11 +91,12 @@ def rig_render(meshes, tex, rig, params, box, bg=BG):
 
 def mouth_poses(char):
     """The mouth at the opening's keys: the drawn closed mouth and the open
-    one both showing, the open one alone, half and fully open; smiling and
-    pursed."""
+    one both showing, the open one alone, half and fully open; smiling,
+    pursed and half pursed (the form's middle key, where it rounds)."""
     k = mouth_open_keys(char['mouth'].get('open_from', 0.))
     return [{'ParamMouthOpenY': k[-4], 'ParamMouthForm': 1.}, {'ParamMouthOpenY': k[-3], 'ParamMouthForm': -1.},
-            {'ParamMouthOpenY': k[-2]}, {'ParamMouthOpenY': 1., 'ParamMouthForm': 1.}]
+            {'ParamMouthOpenY': k[-2]}, {'ParamMouthOpenY': 1., 'ParamMouthForm': 1.},
+            {'ParamMouthOpenY': k[-2], 'ParamMouthForm': -.5}]
 
 
 def check(char_path, runtime=None, out=None, log=print):

@@ -35,6 +35,7 @@ _E = lambda o, **k: dict(ParamEyeLOpen=o, ParamEyeROpen=o, **k)
 POSES = ([('静止', {})]
          + [(f'张嘴{o} 嘴形{f:+g}', {'ParamMouthOpenY': o, 'ParamMouthForm': f})
             for o in (.12, .15, .2, .3, .6, 1.) for f in (-1., 0., 1.)]
+         + [('张嘴0.6 嘴形-0.5', {'ParamMouthOpenY': .6, 'ParamMouthForm': -.5})]
          + [('半闭眼', _E(.5)), ('闭眼', _E(0)), ('笑眼', _E(0, ParamEyeSmile=1)),
             ('转头左', {'ParamAngleX': -30}), ('转头右', {'ParamAngleX': 30}),
             ('抬头', {'ParamAngleY': 30}), ('低头', {'ParamAngleY': -30}),

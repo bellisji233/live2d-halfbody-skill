@@ -152,6 +152,15 @@ class Context:
         smooth1 = lambda a: cv2.GaussianBlur(a.astype(np.float32)[None, :], (0, 0), 1.).ravel()
         self.mouth_edges = (cols.astype(np.float32), smooth1(top), smooth1(bottom))
         self.mouth_tilt = float(m['tilt']) if 'tilt' in m else self._eye_tilt()
+        # the same edges in the face's frame, 1 px steps along u: where each
+        # point of the open mouth lies in it, for the rounded mouth (rule 147)
+        ys, xs = np.nonzero(mouth)
+        u, w = self.mouth_frame(np.stack([xs, ys], 1))
+        cols = np.round(u).astype(int)
+        keys = np.unique(cols)
+        top = np.array([w[cols == k].min() for k in keys])
+        bottom = np.array([w[cols == k].max() for k in keys])
+        self.mouth_profile = (keys.astype(np.float32), smooth1(top), smooth1(bottom))
         self._closed_line()
 
     def _eye_tilt(self):
@@ -199,6 +208,7 @@ class Context:
             # no drawn closed mouth: a straight line along the face
             half = float(self.char['mouth']['open_half'])
             self.closed_fit, self.closed_span = np.zeros(3), (-half, half)
+            self.closed_extent = (-half, half)
             return
         img = img.astype(np.float32)
         a = img[..., 3]/255
@@ -206,6 +216,10 @@ class Context:
         ys, xs = np.nonzero(a > .3)
         wt = ink[ys, xs]
         u, w = self.mouth_frame(np.stack([xs, ys], 1))
+        # its ends as seen (alpha > 128, faint tips included): how wide the
+        # mouth smiles (rule 149)
+        seen = a[ys, xs] > .5
+        self.closed_extent = (float(u[seen].min()), float(u[seen].max()))
         cols = np.round(u).astype(int)
         keep = np.unique(cols)
         tot = np.array([wt[cols == k].sum() for k in keep])

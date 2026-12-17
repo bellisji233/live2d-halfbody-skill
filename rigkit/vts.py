@@ -295,8 +295,10 @@ def merge_settings(saved, package_data, params):
 
 
 def vts_running():
+    # the app's executable only: a command whose arguments name a file in the
+    # app's folder (--settings-from .../VTubeStudio.app/...) matched itself
     try:
-        r = subprocess.run(['pgrep', '-f', 'VTubeStudio'], capture_output=True, text=True)
+        r = subprocess.run(['pgrep', '-f', r'MacOS/VTube Studio|VTube Studio\.exe'], capture_output=True, text=True)
         return bool(r.stdout.strip())
     except FileNotFoundError:
         return False
