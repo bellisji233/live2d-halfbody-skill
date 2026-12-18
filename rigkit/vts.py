@@ -74,6 +74,13 @@ MAPPINGS = [
 ]
 # per lock: pendulum length, mobility, delay (lower = more lag), acceleration,
 # output scale, tip output scale
+SCREEN_BUTTONS = 8   # VTS has 8 on-screen hotkey buttons; a hotkey on button 9 makes model loading stop half-way (the API then reports no model)
+
+
+def _screen_button(n):
+    return n if n <= SCREEN_BUTTONS else -1
+
+
 PHYSICS = dict(length=7., mobility=.92, delay=.85, accel=1.2, scale=3., tip_scale=3.5)
 # a lock in three segments (hair.locks.<lock>.mid): a four-point pendulum, each
 # point driving one segment, the lower ones relative to the one above, so a
@@ -216,11 +223,11 @@ def vtube(char, template, params, exps):
     for i, (file, label, key, _, _) in enumerate(exps):
         h = copy.deepcopy(hotkey_template)
         h.update(HotkeyID=uuid.uuid4().hex, Name=label, Action='ToggleExpression', File=f'{file}.exp3.json')
-        h['Triggers'] = {'Trigger1': key, 'Trigger2': '', 'Trigger3': '', 'ScreenButton': i+1}
+        h['Triggers'] = {'Trigger1': key, 'Trigger2': '', 'Trigger3': '', 'ScreenButton': _screen_button(i+1)}
         data['Hotkeys'].append(h)
     h = copy.deepcopy(hotkey_template)
     h.update(HotkeyID=uuid.uuid4().hex, Name='清除表情', Action='RemoveAllExpressions', File='')
-    h['Triggers'] = {'Trigger1': 'N0', 'Trigger2': '', 'Trigger3': '', 'ScreenButton': len(exps)+1}
+    h['Triggers'] = {'Trigger1': 'N0', 'Trigger2': '', 'Trigger3': '', 'ScreenButton': _screen_button(len(exps)+1)}
     data['Hotkeys'].append(h)
     for name, file, left, right, combinator, seconds in gestures(char, {e[0] for e in exps}):
         h = copy.deepcopy(hotkey_template)
@@ -282,7 +289,7 @@ def merge_settings(saved, package_data, params):
     for h in new:
         if h['Triggers']['ScreenButton'] > 0:
             used += 1
-            h['Triggers']['ScreenButton'] = used
+            h['Triggers']['ScreenButton'] = _screen_button(used)
     saved['Hotkeys'] += new
     added += [h['Name'] for h in new]
     outs = {p['OutputLive2D'] for p in saved['ParameterSettings']}
