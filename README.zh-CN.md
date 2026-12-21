@@ -4,6 +4,10 @@
 
 一张立绘或一段角色描述，交给 AI Agent（如 Claude Code），一步步做出能在 VTube Studio 里直播用的半身 Live2D 皮套。不用手动建模，不开 Cubism Editor，不调网格。
 
+[![在 Socialistic 在线试用 Live2D 半身皮套制作](https://socialistic.ai/api/embed/live2d-halfbody-skill-60071e?lang=zh)](https://socialistic.ai/zh/skill/live2d-halfbody-skill-60071e?utm_source=github&utm_medium=readme&utm_campaign=20261204-character-design-tools&utm_content=badge)
+
+免配本地 Python / ffmpeg 与 See-through 令牌，可直接[在线上传立绘或分层 PSD 试跑半身 Live2D 流程](https://socialistic.ai/zh/skill/live2d-halfbody-skill-60071e?utm_source=github&utm_medium=readme&utm_campaign=20261204-character-design-tools&utm_content=hyperlink)，生成可直接在 VTube Studio 加载的 `.moc3` 与分层结果。
+
 ![第二个角色：静止、三个手势、手势中转头、脸红](assets/示例.jpg)
 
 ![贝雷帽角色在 VTube Studio 里：转头、说话、单眼眨眼、笑眼、O 型嘴](assets/demo-beret.gif) ![毛线帽角色：转头、长发摆动、说话、笑眼](assets/demo-beanie.gif)
