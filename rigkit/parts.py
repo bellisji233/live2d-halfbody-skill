@@ -231,6 +231,8 @@ class Head3D:
         self.hat_hug = 0.     # set by PartRig for a cap: its lower band goes with the head
         self.crown_open = False  # set by PartRig: nothing over the crown (open_crown)
         self._hug_yb = None
+        self._hat_sec = None  # centered smooth cross-sections (y0, y1, xm, rm) for Hat
+        self._hair_dome = None  # measured (dome_L, dome_R) for front-hair elliptical profile
         self.back_depth, self.nape_depth = back_depth, nape_depth
         self.bump = dict(nose=nose, mouth=mouth, brow=brow, eye=eye)
         self.rigid = rigid
@@ -487,21 +489,30 @@ class Head3D:
         """Across shift of the hair in front of the face (bangs and side
         locks), one smooth field of the rest position, so where See-through
         cut one strand into two layers both halves move alike. Across a row
-        the shift falls like the depth of a round head, (1-u^2), from bang_r
-        x the nose's shift in the middle to what the outline does at the
-        head's side; past the outline it stays there. Up at the hat the
-        outline's own shift (no slide) keeps the hair under the brim."""
+        the shift follows a 3-D elliptical dome profile sqrt(1-(k*u)^2) over
+        the front hair's own width (not bare skin width, which caves in the
+        side hair on big turns), easing back toward the face width below the
+        mouth so neck-held strands never bunch."""
         v = np.asarray(v, float)
         dx, y = v[:, 0]-self.cx, v[:, 1]
         N = self.nose_shift(phi, psi)
         sd = np.where(dx >= 0, 1., -1.)
         ye = int(round(self.eye_y))
-        Rs = np.where(dx >= 0, self.face.R[ye], self.face.L[ye])
-        u = np.clip(dx/Rs, -1, 1)
-        yt = np.clip(y, self.face.y0, self.eye_y)
-        edge = np.c_[self.cx+sd*self.face.half(sd, yt), yt]
+        Rf = np.where(dx >= 0, self.face.R[ye], self.face.L[ye])
+        if self._hair_dome is not None:
+            Rd_top = np.where(dx >= 0, self._hair_dome[1], self._hair_dome[0])
+            low = smooth((y-self.mouth_y)/max(self.chin_y-self.mouth_y, 1.))
+            Rs = Rd_top+(Rf-Rd_top)*low
+        else:
+            Rs = Rf
+        u = np.clip(dx/np.maximum(Rs, 1.), -1, 1)
+        edge = np.c_[self.cx+sd*Rf, np.full_like(y, float(ye))]
         re = (self.face_map(edge, phi, psi, ears=False)[:, 0]-edge[:, 0])/N
-        r = re+(self.bang_r-re)*(1-u*u)
+        e0 = np.sqrt(1.-HAIR_ELL_K*HAIR_ELL_K)
+        ell = (np.sqrt(np.clip(1.-(HAIR_ELL_K*u)**2, 0., 1.))-e0)/(1.-e0)
+        if self._hair_dome is not None:
+            ell = ell+(1.-u*u-ell)*low
+        r = re+(self.bang_r-re)*ell
         return r*N*self._hold(y)
 
     def _brim(self, char):
@@ -759,25 +770,43 @@ class Head3D:
 
     def closed(self, v, phi, psi, ol, off, twist=True):
         """A closed shell with its own outline (hat): the outline stays on
-        the projected silhouette, the surface flows across it."""
+        the projected silhouette, the surface flows across it. For Hat,
+        centered continuous cross-sections (xm, rm) are used so tilted or
+        asymmetric hats never have a depth discontinuity across x = cx."""
         v = np.asarray(v, float)
         dx, y = v[:, 0]-self.cx, v[:, 1]
-        R = ol.half(dx, y)
         f, c = self.rows(np.clip(y, self.top_y, self.chin_y))
-        d = np.minimum(R, f+off*self.W)
-        if self.hat_ball:
-            # a knit hat over the forehead is a round volume of its own above
-            # the head: its surface flows across it as on a ball
-            # (the whole hat alike, so its vertical ribs stay straight)
-            d = np.maximum(d, self.hat_ball*np.maximum(R, 1.)*np.ones_like(y))
-        # the surface is as deep as the head under it plus the knit; the
-        # outline is the silhouette of a round shell, so it stays put
-        x, z1 = turn_rows(dx, R, 0., d, phi, near_follow=0., d_sil=R, u0_near=self.u0_near)
+        if self._hat_sec is not None and ol is self.outlines.get('Hat'):
+            y0, _, xm, rm = self._hat_sec
+            yy = np.clip(y, 0, len(xm)-1)
+            xmc = np.interp(yy, np.arange(len(xm)), xm)
+            R = np.interp(yy, np.arange(len(rm)), rm)
+            mx = xmc-self.cx
+            lx = v[:, 0]-xmc
+            d = np.minimum(R, f+off*self.W)
+            if self.hat_ball:
+                d = np.maximum(d, self.hat_ball*np.maximum(R, 1.))
+            x_loc, z1_loc = turn_rows(lx, R, 0., d, phi, near_follow=0., d_sil=R, u0_near=self.u0_near)
+            x = mx*np.cos(phi)+x_loc
+            z1 = -mx*np.sin(phi)+z1_loc
+            top_ref = y0
+        else:
+            R = ol.half(dx, y)
+            d = np.minimum(R, f+off*self.W)
+            if self.hat_ball:
+                # a knit hat over the forehead is a round volume of its own above
+                # the head: its surface flows across it as on a ball
+                # (the whole hat alike, so its vertical ribs stay straight)
+                d = np.maximum(d, self.hat_ball*np.maximum(R, 1.)*np.ones_like(y))
+            # the surface is as deep as the head under it plus the knit; the
+            # outline is the silhouette of a round shell, so it stays put
+            x, z1 = turn_rows(dx, R, 0., d, phi, near_follow=0., d_sil=R, u0_near=self.u0_near)
+            top_ref = ol.y0
         x, z1 = self._ax(x, z1, phi)
         if twist and self.hat_tip and phi:
             # a hat pulled down over the forehead: what rises above the head
             # slouches back, so its top turns the other way (Mao: tip -.17)
-            s = smooth((self.top_y-y)/max(self.top_y-ol.y0, 1.))
+            s = smooth((self.top_y-y)/max(self.top_y-top_ref, 1.))
             x = x+self.hat_tip*self.nose_shift(phi, psi)*s
         if self.hat_hug and phi and ol is self.outlines.get('Hat'):
             # a cap's lower band lies on the head: across, it goes most of the
@@ -839,10 +868,16 @@ DEFAULT_LEVEL = 'OB'     # character.json "turn": {"level": ...}
 
 
 HAIR_KINDS = ('back', 'side', 'bang', 'sideback', 'underhat')
-CONTACT = 1.4        # hair hands over from the hat's motion to its own over this x W
-HAT_TIP = -.45    # a hat over the forehead: its top's extra shift, x the nose's
-HAT_BALL = .6     # its part above the head: a ball this deep, x its half-width
+CONTACT = 1.4        # back hair hands over from the hat's motion to its own over this x W
+CONTACT_FRONT = .45  # front hair (bangs/side) stays locked right by the brim without drooping flaps denting the head ellipse
+HAT_RIM_OUT = .15    # x W outside the hat edge over which _hat_on_hair fades out (keeps empty padding from folding)
+HAT_TIP = -.45    # a tall hat pulled over the forehead: its top's extra shift, x the nose's
+HAT_BALL = .6     # tall slouch hat's part above the head: a ball this deep, x its half-width
+HAT_BALL_FLAT = .35  # flat/tilted beret sitting on the forehead: gentler dome depth, zero pitch fold
 HAT_DEEP = .06    # over the forehead: lower edge this far below the crown, x crown-to-eyes
+HAT_TALL = .45    # tall-crown threshold above top_y (x crown-to-eyes): knit beanie .64 vs flat beret .31-.39
+HAIR_ELL_K = .92  # elliptical horizon factor in front_hair: smooth convex sides without u=1 singularity
+HAIR_DOME_MIN, HAIR_DOME_MAX = 1.15, 1.40  # x face half-width for measured front-hair dome
 HAT_HUG = .75       # a cap's lower band: this share of the way to the front hair's motion across ...
 HAT_HUG_SPAN = 1.   # ... handing over to the shell over this x W above its lowest row ...
 HAT_HUG_SMOOTH = .3  # ... a line smoothed over this x W (its sides drop below the brim's arc)
@@ -964,16 +999,37 @@ class PartRig(cheek.CheekRig):
             elif k == 'skin':
                 L.warp = 'Face'
         # a hat pulled down over the forehead (its lower edge in the middle
-        # well below the crown) slouches back above the head; a bow or a
-        # beret sits on top
+        # well below the crown) AND rising tall above the crown slouches back
+        # (knit beanie); a flat/tilted beret sits snugly on the dome without
+        # backward crown shear
         if 'Hat' in self.layers:
             H = self.head3d
             a = _alpha(char, 'Hat') > .5
             c = int(round(H.cx))
             yb = [np.nonzero(a[:, x])[0].max() for x in range(c-20, c+21, 10) if a[:, x].any()]
+            yt = [np.nonzero(a[:, x])[0].min() for x in range(c-20, c+21, 10) if a[:, x].any()]
             deep = (np.median(yb)-H.top_y)/(H.eye_y-H.top_y) if yb else -1.
-            H.hat_tip = self.char['head'].get('hat_tip', HAT_TIP if deep > HAT_DEEP else 0.)
-            H.hat_ball = HAT_BALL if deep > HAT_DEEP else 0.
+            above = (H.top_y-np.median(yt))/(H.eye_y-H.top_y) if yt else 0.
+            slouch = (deep > HAT_DEEP) and (above > HAT_TALL)
+            H.hat_tip = self.char['head'].get('hat_tip', HAT_TIP if slouch else 0.)
+            H.hat_ball = HAT_BALL if slouch else (HAT_BALL_FLAT if deep > HAT_DEEP else 0.)
+            H._hat_sec = self._build_hat_sections(char, H)
+        # measure front-hair dome half-width at temple..eye rows for elliptical front_hair()
+        H = self.head3d
+        a_front = None
+        for nm in self.layers:
+            if self.kinds[nm] in ('bang', 'side') and char.part(nm).exists():
+                af = _alpha(char, nm)
+                a_front = af if a_front is None else np.maximum(a_front, af)
+        if a_front is not None:
+            ye = int(round(H.eye_y))
+            lo_r, hi_r = int(round(H.temple_y)), ye
+            band = a_front[lo_r:hi_r+1] > .5
+            if band.any():
+                cols = np.where(band.any(0))[0]
+                dL = np.clip(H.cx-cols[0], H.face.L[ye]*HAIR_DOME_MIN, H.face.L[ye]*HAIR_DOME_MAX)
+                dR = np.clip(cols[-1]-H.cx, H.face.R[ye]*HAIR_DOME_MIN, H.face.R[ye]*HAIR_DOME_MAX)
+                H._hair_dome = (float(dL), float(dR))
         # how far each pixel is from the hat (all of it, sides included)
         self._hat_dist = self._hat_in = None
         self._hat_band, self._hat_host = False, None
@@ -1439,15 +1495,58 @@ class PartRig(cheek.CheekRig):
             self._raw = raw
         return b+(out-b)*w[:, None]
 
+    @staticmethod
+    def _build_hat_sections(char, H, sigma=14.):
+        """Centered smooth cross-sections (y0, y1, xm, rm) of the hat layer
+        (including Hat_Behind). Filters out isolated thin tips (<25% max span,
+        e.g. a single leaf above a beret) and keeps the dome centre steady on
+        lower open-arch rows where only one hanging side rim remains."""
+        a = _alpha(char, 'Hat')
+        if char.part('Hat_Behind').exists():
+            a = np.maximum(a, _alpha(char, 'Hat_Behind'))
+        on = a > .5
+        Hh, Ww = on.shape
+        rows_all = np.where(on.any(1))[0]
+        if not len(rows_all):
+            return None
+        xl_all = on[rows_all].argmax(1).astype(float)
+        xr_all = (Ww-1-on[rows_all][:, ::-1].argmax(1)).astype(float)
+        spans_all = xr_all-xl_all
+        keep = spans_all >= .25*spans_all.max()
+        if not keep.any():
+            keep = np.ones(len(rows_all), bool)
+        rows = rows_all[keep]; xl = xl_all[keep]; xr = xr_all[keep]; spans = spans_all[keep]
+        imax = int(np.argmax(spans)); y_max = rows[imax]
+        xm_raw = .5*(xl+xr)
+        rm_raw = np.maximum(.5*(xr-xl), 4.)
+        last_xm = xm_raw[imax]
+        for i, r in enumerate(rows):
+            if r <= y_max:
+                continue
+            left_gone = xl[i] > last_xm-.25*H.W
+            right_gone = xr[i] < last_xm+.25*H.W
+            if left_gone and not right_gone:
+                xm_raw[i] = last_xm; rm_raw[i] = max(xr[i]-last_xm, 4.)
+            elif right_gone and not left_gone:
+                xm_raw[i] = last_xm; rm_raw[i] = max(last_xm-xl[i], 4.)
+            else:
+                last_xm = xm_raw[i]
+        ys = np.arange(Hh)
+        xm = _smooth1d(np.interp(ys, rows, xm_raw), sigma)
+        rm = np.maximum(_smooth1d(np.interp(ys, rows, rm_raw), sigma), 4.)
+        return int(rows[0]), int(rows[-1]), xm, rm
+
     def _hat_on_hair(self, v, out, yaw, pitch):
         """A hat's rim rests on the hair: within HAT_RIM x W of its edge,
         where hair lies under or beside it, it goes as the (smooth) hair
         that shows there does, so hat and hair keep together without the
-        hair being pulled into a fold."""
+        hair being pulled into a fold. Fades out past HAT_RIM_OUT x W outside
+        the hat so transparent mesh padding over the face never folds."""
         H = self.head3d
         xi = np.clip(np.round(v[:, 0]).astype(int), 0, self._hat_in.shape[1]-1)
         yi = np.clip(np.round(v[:, 1]).astype(int), 0, self._hat_in.shape[0]-1)
-        rim = 1-smooth(self._hat_in[yi, xi]/(hairwarp.HAT_RIM*H.W))
+        rim = (1-smooth(self._hat_in[yi, xi]/(hairwarp.HAT_RIM*H.W)))*(
+            1-smooth(self._hat_dist[yi, xi]/(HAT_RIM_OUT*H.W)))
         if not (rim > 0).any():
             return out
         hair = sorted((nm for nm in self.layers if self.kinds[nm] in HAIR_KINDS and nm in self._mesh_v),
@@ -1477,10 +1576,10 @@ class PartRig(cheek.CheekRig):
             out = out+(np.c_[v, np.ones(len(v))]@A-out)*w
         return out
 
-    def _hat_contact(self, v, out, phi, psi):
+    def _hat_contact(self, v, out, phi, psi, span=CONTACT):
         """Hair under and beside a hat goes as the hat does (both on the
         head, under one deformer in the hand-made rigs), handing over to its
-        own motion over CONTACT x W from the hat (front and sides): hat and
+        own motion over span x W from the hat (front and sides): hat and
         hair never part, and the change is spread wide enough not to bend.
         Outside the hat, the hat's motion is taken at its nearest point (the
         shell's own map is not meant for points off it)."""
@@ -1488,7 +1587,7 @@ class PartRig(cheek.CheekRig):
         dist, near = self._hat_dist, self._hat_near
         xi = np.clip(np.round(v[:, 0]).astype(int), 0, dist.shape[1]-1)
         yi = np.clip(np.round(v[:, 1]).astype(int), 0, dist.shape[0]-1)
-        w = 1-smooth(dist[yi, xi]/(CONTACT*H.W))
+        w = 1-smooth(dist[yi, xi]/(span*H.W))
         m = w > 0
         if not m.any():
             return out
@@ -1585,8 +1684,8 @@ class PartRig(cheek.CheekRig):
             return out
         if H.face_r and 'Hat' in self.layers:
             out = H.under_brim(self.char, v, out, phi, psi)
-        if CONTACT and H.face_r and self._hat_dist is not None:
-            out = self._hat_contact(v, out, phi, psi)
+        if CONTACT_FRONT and H.face_r and self._hat_dist is not None:
+            out = self._hat_contact(v, out, phi, psi, span=CONTACT_FRONT)
         return out
 
     def _neck_hold(self, L, v, out):
