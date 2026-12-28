@@ -64,6 +64,48 @@ def _rotate(v, deg, pivot):
     return (v-pivot)@np.array([[c, s], [-s, c]])+pivot
 
 
+def neck_overlap(v, p, head, spec):
+    """Extend the hidden upper neck towards the ears. Keep the collar in body space.
+
+    Intervals use rest-art pixels, not the current deformed bounding box.
+    Apply instead of the chin-driven cylindrical turn, before body motion.
+    """
+    def vector(key, length):
+        a = np.asarray(spec.get(key), dtype=float)
+        if a.shape != (length,) or not np.isfinite(a).all():
+            raise ValueError(f'neck.overlap.{key}: expected {length} finite values')
+        return a
+
+    def interval(key):
+        a, b = vector(key, 2)
+        if b <= a:
+            raise ValueError(f'neck.overlap.{key}: expected an increasing interval')
+        return a, b
+
+    if not isinstance(spec, dict):
+        raise ValueError('neck.overlap must be an object')
+    left, right = interval('span_x')
+    top, base = interval('band_y')
+    start, stop = interval('tilt_y')
+    lift = vector('lift', 4)
+    near, far = vector('shift', 2)
+    if min(lift) < 0 or not 0 <= near <= far:
+        raise ValueError('neck.overlap: lift must be nonnegative and 0 <= near <= far')
+    yaw, pitch, roll = np.clip([p.get(k, 0.) / 30 for k in HEAD], -1., 1.)
+    x, y = np.asarray(v, float).T
+    rise = (lift[1] if yaw > 0 else lift[0])*abs(yaw) + lift[2]*max(pitch, 0.) + lift[3]*abs(roll)
+    t = np.clip((base-y)/(base-top), 0., 1.)
+    weight = t*t*(2.-t)
+    side = np.clip((x-left)/(right-left), 0., 1.)
+    dx = yaw*weight*(near+(far-near)*(side if yaw > 0 else 1.-side))
+    local = np.column_stack([x+dx, y-rise*weight])
+    if not roll:
+        return local
+    tilted = _rotate(local, roll*head['tilt_deg'], np.asarray(head['pivot'], float))
+    follow = 1.-smooth((y-start)/(stop-start))
+    return local + follow[:, None]*(tilted-local)
+
+
 class Rig:
     def __init__(self, char: Character, names):
         self.char = char
@@ -516,6 +558,8 @@ class Rig:
     def _head(self, L, v, p):
         head = self.char['head']
         pivot = np.array(head['pivot'], float)
+        if L.group == 'neck' and 'overlap' in self.char['neck']:
+            return neck_overlap(v, p, head, self.char['neck']['overlap'])
         projected = self._turn(L, v, p['ParamAngleX']/30, p['ParamAngleY']/30)
         transformed = _rotate(projected, p.get('ParamAngleZ', 0)*head['tilt_deg']/30, pivot)
         lock = self.locks.get(L.lock) if L.lock else None
